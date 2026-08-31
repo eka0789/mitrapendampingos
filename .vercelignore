@@ -1,0 +1,4 @@
+# Keep secrets out of deployment uploads
+**/.env
+**/.env.local
+**/.env.*.local

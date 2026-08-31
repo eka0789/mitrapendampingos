@@ -32,6 +32,9 @@ commissionRoutes.get('/summary', async (c) => {
   if (role !== 'partner') {
     return c.json({ error: { code: 'FORBIDDEN', message: 'Ringkasan komisi hanya untuk mitra.' } }, 403);
   }
+  if (!ctx.partnerId) {
+    return c.json({ error: { code: 'PARTNER_INACTIVE', message: 'Anda belum menjadi mitra aktif.' } }, 403);
+  }
   const { data: rows } = await admin
     .from('commissions')
     .select('amount, status, created_at')

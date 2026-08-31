@@ -48,8 +48,8 @@ docRoutes.post('/', async (c) => {
   return c.json({ data }, 201);
 });
 
-// Verify / reject document (admin)
-docRoutes.post('/:id/verify', requirePermission('umkms.update'), async (c) => {
+// Verify / reject document (admin/manager via service_requests.verify)
+docRoutes.post('/:id/verify', requirePermission('service_requests.verify'), async (c) => {
   const ctx = c.get('ctx');
   const id = c.req.param('id');
   if (!id) return c.json({ error: { code: 'NOT_FOUND', message: 'Dokumen tidak ditemukan.' } }, 404);

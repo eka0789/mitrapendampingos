@@ -29281,7 +29281,7 @@ authRoutes.post("/register", zValidator("json", registerSchema), async (c) => {
   const supabase = getUserClient("");
   const { data, error } = await supabase.auth.signUp({ email, password, options: { data: { full_name } } });
   if (error) return c.json({ error: { code: "REGISTER_FAILED", message: error.message } }, 400);
-  return c.json({ data: { user: data.user }, meta: { confirmation_required: !!data.session } }, 201);
+  return c.json({ data: { user: data.user }, meta: { confirmation_required: !data.session } }, 201);
 });
 authRoutes.post("/login", zValidator("json", loginSchema), async (c) => {
   const { email, password } = c.req.parsed;
@@ -29312,13 +29312,42 @@ function assertConfig() {
 }
 
 // src/middlewares/auth.ts
-async function ensureUser(email, fullName) {
-  const { data: existing } = await getAdminClient().from("users").select("id").eq("email", email).maybeSingle();
-  if (!existing) {
-    const { data: created } = await getAdminClient().from("users").insert({ email, full_name: fullName ?? email }).select("id").single();
-    return created?.id ?? null;
+async function ensureUser(authUserId, email, fullName) {
+  if (!email) return authUserId;
+  const admin = getAdminClient();
+  const { data: existing } = await admin.from("users").select("id").eq("email", email).maybeSingle();
+  if (existing) return existing.id;
+  const { data: created, error } = await admin.from("users").insert({ id: authUserId, email, full_name: fullName ?? email }).select("id").single();
+  if (created?.id) return created.id;
+  if (error) {
+    const { data: retry } = await admin.from("users").select("id").eq("email", email).maybeSingle();
+    if (retry?.id) return retry.id;
   }
-  return existing.id;
+  return null;
+}
+async function ensureMembership(userId) {
+  const admin = getAdminClient();
+  const { data: existing } = await admin.from("organization_users").select("id").eq("user_id", userId).limit(1);
+  if (existing && existing.length > 0) return;
+  const { data: orgs } = await admin.from("organizations").select("id").in("slug", ["mahadewa-widya-sentosa"]).limit(1);
+  let orgId = orgs?.[0]?.id;
+  if (!orgId) {
+    const { data: first } = await admin.from("organizations").select("id").order("created_at", { ascending: true }).limit(1);
+    orgId = first?.[0]?.id;
+  }
+  const { data: role } = await admin.from("roles").select("id").eq("code", "partner").maybeSingle();
+  if (!orgId || !role) return;
+  await admin.from("organization_users").insert({
+    organization_id: orgId,
+    user_id: userId,
+    role_id: role.id,
+    status: "ACTIVE"
+  });
+}
+async function resolvePartnerId(orgId, email) {
+  if (!orgId || !email) return null;
+  const { data } = await getAdminClient().from("partners").select("id").eq("organization_id", orgId).eq("email", email).is("deleted_at", null).order("created_at", { ascending: true }).limit(1);
+  return data?.[0]?.id ?? null;
 }
 async function authMiddleware(c, next) {
   assertConfig();
@@ -29332,17 +29361,20 @@ async function authMiddleware(c, next) {
   if (error || !user) {
     return c.json({ error: { code: "INVALID_TOKEN", message: "Token tidak valid. Silakan masuk kembali." } }, 401);
   }
-  const { data: memberships } = await getAdminClient().from("organization_users").select("organization_id, is_platform_admin, roles(code)").eq("user_id", user.id).eq("status", "ACTIVE");
-  const userId = await ensureUser(user.email ?? "");
+  const email = user.email ?? "";
+  const userId = await ensureUser(user.id, email, user.user_metadata?.full_name) ?? user.id;
+  await ensureMembership(userId);
+  const { data: memberships } = await getAdminClient().from("organization_users").select("organization_id, is_platform_admin, roles(code)").eq("user_id", userId).eq("status", "ACTIVE");
   const membership = Array.isArray(memberships) && memberships.length > 0 ? memberships[0] : null;
   const roleCode = membership?.roles?.code ?? "";
   const orgId = membership?.organization_id ?? "";
+  const partnerId = await resolvePartnerId(orgId, email || null);
   c.set("ctx", {
     orgId,
     roleCodes: roleCode ? [roleCode] : [],
-    partnerId: null,
+    partnerId,
     userId: userId ?? user.id,
-    email: user.email ?? null,
+    email: email || null,
     token,
     isPlatformAdmin: !!membership?.is_platform_admin
   });
@@ -29668,7 +29700,7 @@ umkmRoutes.patch("/:id", requirePermission("umkms.update"), async (c) => {
   });
   return c.json({ data });
 });
-umkmRoutes.delete("/:id", requirePermission("umkms.update"), async (c) => {
+umkmRoutes.delete("/:id", requirePermission("umkms.delete"), async (c) => {
   const ctx = c.get("ctx");
   const umkmId = c.req.param("id");
   const admin = getAdminClient();
@@ -30164,6 +30196,9 @@ commissionRoutes.get("/summary", async (c) => {
   if (role !== "partner") {
     return c.json({ error: { code: "FORBIDDEN", message: "Ringkasan komisi hanya untuk mitra." } }, 403);
   }
+  if (!ctx.partnerId) {
+    return c.json({ error: { code: "PARTNER_INACTIVE", message: "Anda belum menjadi mitra aktif." } }, 403);
+  }
   const { data: rows } = await admin.from("commissions").select("amount, status, created_at").eq("organization_id", ctx.orgId).eq("partner_id", ctx.partnerId);
   const list = rows ?? [];
   const now = /* @__PURE__ */ new Date();
@@ -30353,7 +30388,7 @@ pksRoutes.post("/", zValidator("json", pksCreateSchema), async (c) => {
   }
   return c.json({ data }, 201);
 });
-pksRoutes.post("/:id/activate", async (c) => {
+pksRoutes.post("/:id/activate", requirePermission("pks.manage"), async (c) => {
   const ctx = c.get("ctx");
   const id = c.req.param("id");
   const admin = getAdminClient();
@@ -30375,7 +30410,7 @@ pksRoutes.post("/:id/activate", async (c) => {
   });
   return c.json({ data: { id, status: "ACTIVE" } });
 });
-pksRoutes.post("/:id/renew", async (c) => {
+pksRoutes.post("/:id/renew", requirePermission("pks.manage"), async (c) => {
   const ctx = c.get("ctx");
   const id = c.req.param("id");
   const body = await c.req.json().catch(() => ({}));
@@ -30453,6 +30488,8 @@ followUpRoutes.post("/", async (c) => {
   }
   const admin = getAdminClient();
   if (!ctx.partnerId) return c.json({ error: { code: "PARTNER_INACTIVE", message: "Anda belum menjadi mitra aktif." } }, 403);
+  const { data: partner } = await admin.from("partners").select("id, status").eq("id", ctx.partnerId).single();
+  if (!partner || partner.status !== "ACTIVE") return c.json({ error: { code: "PARTNER_INACTIVE", message: "Anda belum menjadi mitra aktif." } }, 403);
   const { data, error } = await admin.from("follow_ups").insert({
     organization_id: ctx.orgId,
     partner_id: ctx.partnerId,
@@ -30596,7 +30633,7 @@ docRoutes.post("/", async (c) => {
   if (error) return c.json({ error: { code: "DOC_CREATE_FAILED", message: "Gagal menyimpan dokumen: " + error.message } }, 500);
   return c.json({ data }, 201);
 });
-docRoutes.post("/:id/verify", requirePermission("umkms.update"), async (c) => {
+docRoutes.post("/:id/verify", requirePermission("service_requests.verify"), async (c) => {
   const ctx = c.get("ctx");
   const id = c.req.param("id");
   if (!id) return c.json({ error: { code: "NOT_FOUND", message: "Dokumen tidak ditemukan." } }, 404);
@@ -31053,6 +31090,14 @@ app.onError(errorHandler2);
 app.notFound(notFound);
 app.get("/health", (c) => c.json({ status: "ok", service: "mitraos" }));
 app.get("/api/health", (c) => c.json({ status: "ok", service: "mitraos" }));
+app.get(
+  "/",
+  (c) => c.json({
+    service: "mitraos",
+    status: "ok",
+    endpoints: ["/api/health", "/api/auth", "/api/organizations", "/api/partners", "/api/umkms", "/api/services", "/api/service-requests", "/api/commissions", "/api/pks", "/api/follow-ups", "/api/notifications", "/api/documents", "/api/reports", "/api/dashboard", "/api/assignments", "/api/knowledge", "/api/activity-logs"]
+  })
+);
 app.route("/api/auth", auth_default);
 app.route("/api/organizations", organizations_default);
 app.route("/api/partners", partners_default);

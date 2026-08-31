@@ -162,8 +162,8 @@ pksRoutes.post('/', zValidator('json', pksCreateSchema), async (c) => {
   return c.json({ data }, 201);
 });
 
-// Sign + activate a PKS
-pksRoutes.post('/:id/activate', async (c) => {
+// Sign + activate a PKS (admin/org_admin)
+pksRoutes.post('/:id/activate', requirePermission('pks.manage'), async (c) => {
   const ctx = c.get('ctx');
   const id = c.req.param('id');
   const admin = getAdminClient();
@@ -190,8 +190,8 @@ pksRoutes.post('/:id/activate', async (c) => {
   return c.json({ data: { id, status: 'ACTIVE' } });
 });
 
-// Section 14: PKS Renewal
-pksRoutes.post('/:id/renew', async (c) => {
+// Section 14: PKS Renewal (admin/org_admin)
+pksRoutes.post('/:id/renew', requirePermission('pks.manage'), async (c) => {
   const ctx = c.get('ctx');
   const id = c.req.param('id');
   const body = await c.req.json().catch(() => ({}));

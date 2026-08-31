@@ -50,6 +50,8 @@ followUpRoutes.post('/', async (c) => {
   }
   const admin = getAdminClient();
   if (!ctx.partnerId) return c.json({ error: { code: 'PARTNER_INACTIVE', message: 'Anda belum menjadi mitra aktif.' } }, 403);
+  const { data: partner } = await admin.from('partners').select('id, status').eq('id', ctx.partnerId).single();
+  if (!partner || partner.status !== 'ACTIVE') return c.json({ error: { code: 'PARTNER_INACTIVE', message: 'Anda belum menjadi mitra aktif.' } }, 403);
   const { data, error } = await admin.from('follow_ups').insert({
     organization_id: ctx.orgId,
     partner_id: ctx.partnerId,

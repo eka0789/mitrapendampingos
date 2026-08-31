@@ -50,10 +50,18 @@ BEGIN
     RAISE EXCEPTION 'Akun dengan email % tidak ditemukan. Daftarkan dulu lewat register/Add user sebelum bootstrap.', v_admin_email;
   END IF;
 
-  -- Pastikan ada baris di public.users (sinkron dengan auth)
+  -- Pastikan ada baris di public.users (sinkron dengan auth).
+  -- Kasus 1: baris lama dengan email sama tapi id != auth id (dibuat middleware
+  -- versi lama yang memakai UUID acak). Migrasi baris itu ke id = auth id agar
+  -- RLS (id = auth.uid()) dan FK organization_users tetap konsisten.
+  UPDATE public.users
+     SET id = v_auth_id, full_name = coalesce(full_name, split_part(v_admin_email, '@', 1)), status = 'ACTIVE'
+   WHERE email = v_admin_email AND id <> v_auth_id;
+
+  -- Kasus 2: belum ada baris sama sekali -> insert dengan id = auth id.
   INSERT INTO public.users (id, email, full_name, status, auth_provider)
   VALUES (v_auth_id, v_admin_email, split_part(v_admin_email, '@', 1), 'ACTIVE', 'email')
-  ON CONFLICT (id) DO NOTHING;
+  ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email;
 
   -- Buat keanggotaan organization (admin). Idempotent via unique(organization_id,user_id).
   INSERT INTO public.organization_users (organization_id, user_id, role_id, is_platform_admin, status)

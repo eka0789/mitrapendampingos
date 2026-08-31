@@ -78,7 +78,7 @@ umkmRoutes.patch('/:id', requirePermission('umkms.update'), async (c) => {
 });
 
 // Soft-delete UMKM (admin only)
-umkmRoutes.delete('/:id', requirePermission('umkms.update'), async (c) => {
+umkmRoutes.delete('/:id', requirePermission('umkms.delete'), async (c) => {
   const ctx = c.get('ctx');
   const umkmId = c.req.param('id');
   const admin = getAdminClient();
