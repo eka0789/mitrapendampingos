@@ -1,0 +1,135 @@
+import { Hono } from 'hono';
+import { authMiddleware } from '../middlewares/auth';
+import { requireOrg, requirePermission } from '../middlewares/permission';
+import { getAdminClient } from '../lib/supabase';
+import { AppEnv } from '../types';
+import { partnerPartnershipSchema, partnerProfileSchema } from '@mitraos/shared';
+
+const partnerRoutes = new Hono<AppEnv>();
+partnerRoutes.use('*', authMiddleware, requireOrg);
+
+// List partners (org). Partners only see own via RLS; admin sees all.
+partnerRoutes.get('/', async (c) => {
+  const ctx = c.get('ctx');
+  const { status } = c.req.query();
+  let q = getAdminClient().from('partners').select('*').eq('organization_id', ctx.orgId).is('deleted_at', null).order('created_at', { ascending: false });
+  if (status) q = q.eq('status', status);
+  const { data, error } = await q;
+  if (error) return c.json({ error: { code: 'PARTNER_LIST_FAILED', message: 'Gagal memuat mitra: ' + error.message } }, 500);
+  return c.json({ data: data ?? [] });
+});
+
+// Onboard self: profile step
+partnerRoutes.post('/onboarding/profile', async (c) => {
+  const ctx = c.get('ctx');
+  const parsed = partnerProfileSchema.safeParse(await c.req.json().catch(() => ({})));
+  const payload = parsed.success ? parsed.data : {};
+  const admin = getAdminClient();
+
+  // Find or create own partner draft (by email)
+  const { data: existing } = await admin.from('partners').select('id').eq('organization_id', ctx.orgId).eq('email', ctx.email).maybeSingle();
+  const base = { organization_id: ctx.orgId, status: 'DRAFT', onboarding_step: 1, email: ctx.email };
+
+  if (existing?.id) {
+    await admin.from('partners').update({ ...payload, onboarding_step: 1 }).eq('id', existing.id);
+    return c.json({ data: { id: existing.id, ...payload } });
+  }
+  const { data, error } = await admin.from('partners').insert({ ...base, ...payload }).select('*').single();
+  if (error) return c.json({ error: { code: 'ONBOARDING_FAILED', message: 'Gagal memulai onboarding: ' + error.message } }, 500);
+  return c.json({ data }, 201);
+});
+
+// Onboard self: partnership step
+partnerRoutes.post('/onboarding/partnership', async (c) => {
+  const ctx = c.get('ctx');
+  const parsed = partnerPartnershipSchema.safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) {
+    return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Data partnership tidak valid.' } }, 422);
+  }
+  const admin = getAdminClient();
+  const { data: p } = await admin.from('partners').select('id').eq('organization_id', ctx.orgId).eq('email', ctx.email).maybeSingle();
+  if (!p?.id) return c.json({ error: { code: 'PARTNER_NOT_FOUND', message: 'Data mitra belum lengkap. Selesaikan langkah profil dulu.' } }, 400);
+
+  await admin.from('partners').update({ ...parsed.data, onboarding_step: 2 }).eq('id', p.id);
+  return c.json({ data: { id: p.id, step: 2 } });
+});
+
+// Agree terms + move to training step
+partnerRoutes.post('/onboarding/agree', async (c) => {
+  const ctx = c.get('ctx');
+  const admin = getAdminClient();
+  const { data: p } = await admin.from('partners').select('id').eq('organization_id', ctx.orgId).eq('email', ctx.email).maybeSingle();
+  if (!p?.id) return c.json({ error: { code: 'PARTNER_NOT_FOUND', message: 'Data mitra belum lengkap.' } }, 400);
+
+  await admin.from('partners').update({ agreed_terms_at: new Date().toISOString(), onboarding_step: 3 }).eq('id', p.id);
+  await admin.from('partner_agreements').insert({
+    organization_id: ctx.orgId,
+    partner_id: p.id,
+    title: 'Perjanjian Kemitraan',
+    status: 'PENDING',
+    agreed_at: new Date().toISOString(),
+    terms: {},
+  });
+  return c.json({ data: { id: p.id, step: 3 } });
+});
+
+// Complete training checklist -> PENDING_VERIFICATION
+partnerRoutes.post('/onboarding/complete', async (c) => {
+  const ctx = c.get('ctx');
+  const admin = getAdminClient();
+  const { data: p } = await admin.from('partners').select('id, onboarding_completed_at').eq('organization_id', ctx.orgId).eq('email', ctx.email).maybeSingle();
+  if (!p?.id) return c.json({ error: { code: 'PARTNER_NOT_FOUND', message: 'Data mitra belum lengkap.' } }, 400);
+
+  const modules = ['company_intro', 'product_knowledge', 'sop', 'mencari_umkm', 'approach', 'assessment', 'follow_up', 'closing', 'commission'];
+  const rows = modules.map((m) => ({
+    organization_id: ctx.orgId,
+    partner_id: p.id,
+    module: m,
+    completed: true,
+    completed_at: new Date().toISOString(),
+  }));
+  // upsert to avoid duplicate (partner_id, module)
+  await admin.from('partner_trainings').upsert(rows, { onConflict: 'partner_id,module' });
+  await admin.from('partners').update({ status: 'PENDING_VERIFICATION', onboarding_step: 4, onboarding_completed_at: new Date().toISOString() }).eq('id', p.id);
+  return c.json({ data: { id: p.id, status: 'PENDING_VERIFICATION', training_completed: true } });
+});
+
+// --- Admin: approve / reject / suspend partner ---
+partnerRoutes.post('/:id/approve', requirePermission('partners.approve'), async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  if (!id) return c.json({ error: { code: 'NOT_FOUND', message: 'Partner tidak ditemukan.' } }, 404);
+  const admin = getAdminClient();
+  const { data: p } = await admin.from('partners').select('id,email').eq('id', id).eq('organization_id', ctx.orgId).maybeSingle();
+  if (!p) return c.json({ error: { code: 'NOT_FOUND', message: 'Partner tidak ditemukan.' } }, 404);
+
+  await admin.from('partners').update({ status: 'ACTIVE', approved_by: ctx.userId, approved_at: new Date().toISOString() }).eq('id', id);
+  // notify partner (both as user notification if user exists and matching email)
+  if (p.email) {
+    const { data: u } = await admin.from('users').select('id').eq('email', p.email).maybeSingle();
+    if (u?.id) await admin.from('notifications').insert({ user_id: u.id, organization_id: ctx.orgId, type: 'partner_approved', title: 'Mitra disetujui', message: 'Selamat, kemitraan Anda telah disetujui. Anda kini dapat menjalankan aktivitas operasional.' });
+  }
+  return c.json({ data: { id, status: 'ACTIVE' } });
+});
+
+partnerRoutes.post('/:id/reject', requirePermission('partners.approve'), async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  if (!id) return c.json({ error: { code: 'NOT_FOUND', message: 'Partner tidak ditemukan.' } }, 404);
+  const admin = getAdminClient();
+  const body = await c.req.json().catch(() => ({}));
+  await admin.from('partners').update({ status: 'INACTIVE' }).eq('id', id);
+  await admin.from('audit_logs').insert({ organization_id: ctx.orgId, user_id: ctx.userId, action: 'partner.reject', entity_type: 'partner', entity_id: id, new_value: { reason: body.reason ?? null } });
+  return c.json({ data: { id, status: 'INACTIVE' } });
+});
+
+partnerRoutes.post('/:id/suspend', requirePermission('partners.suspend'), async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  if (!id) return c.json({ error: { code: 'NOT_FOUND', message: 'Partner tidak ditemukan.' } }, 404);
+  const admin = getAdminClient();
+  await admin.from('partners').update({ status: 'SUSPENDED' }).eq('id', id);
+  return c.json({ data: { id, status: 'SUSPENDED' } });
+});
+
+export default partnerRoutes;

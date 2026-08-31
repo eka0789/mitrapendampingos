@@ -1,0 +1,222 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================================
+   MITRAOS design tokens
+   Direction: Professional + Friendly + Business + Legal/Government trust.
+   NOT fintech, NOT marketplace, NOT generic CRM.
+   ============================================================ */
+:root {
+  --color-primary: #14555f;
+  --color-primary-strong: #0f434b;
+  --color-primary-soft: #e3eef0;
+  --color-primary-fg: #ffffff;
+  --color-accent: #b45309;
+  --color-accent-soft: #fdf1e0;
+  --color-bg: #f6f8f8;
+  --color-surface: #ffffff;
+  --color-ink: #0f172a;
+  --color-body: #334155;
+  --color-muted: #5b6b76;
+  --color-border: #dfe6e8;
+  --color-success: #15803d;
+  --color-success-soft: #e8f6ee;
+  --color-warning: #b45309;
+  --color-warning-soft: #fdf1e0;
+  --color-danger: #b91c1c;
+  --color-danger-soft: #fdeae9;
+  --color-info: #0e7490;
+  --color-info-soft: #e5f3f6;
+
+  --font-display: var(--font-display-val);
+  --font-body: var(--font-body-val);
+
+  /* Radii */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur: 180ms;
+}
+
+/* ============================================================
+   Base
+   ============================================================ */
+html {
+  /* Hallmark gate 34: no horizontal scroll */
+  overflow-x: clip;
+}
+html,
+body {
+  overflow-x: clip;
+}
+body {
+  background-color: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-body), system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1, h2, h3, h4 {
+  font-family: var(--font-display), var(--font-body), system-ui, sans-serif;
+  font-style: normal; /* Hallmark: no italic headers */
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+/* Respect reduced motion (ui-ux-pro-max / hallmark) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ============================================================
+   Components
+   ============================================================ */
+@layer components {
+  .card {
+    @apply rounded-2xl border bg-[var(--color-surface)] p-5;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px -12px rgba(15, 23, 42, 0.12);
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition-colors duration-200;
+    min-height: 44px;
+    cursor: pointer;
+  }
+  .btn:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+  .btn-primary {
+    @apply btn text-white;
+    background-color: var(--color-primary);
+  }
+  .btn-primary:hover {
+    background-color: var(--color-primary-strong);
+  }
+  .btn-outline {
+    @apply btn border bg-transparent;
+    border-color: var(--color-border);
+    color: var(--color-ink);
+  }
+  .btn-outline:hover {
+    background-color: var(--color-primary-soft);
+  }
+  .btn-danger {
+    @apply btn text-white;
+    background-color: var(--color-danger);
+  }
+  .btn-danger:hover {
+    background-color: #991b1b;
+  }
+  .btn-success {
+    @apply btn text-white;
+    background-color: var(--color-success);
+  }
+  .btn-success:hover {
+    background-color: #166534;
+  }
+  .btn-ghost {
+    @apply btn bg-transparent;
+    color: var(--color-body);
+  }
+  .btn-ghost:hover {
+    background-color: var(--color-primary-soft);
+  }
+
+  .badge {
+    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium;
+  }
+
+  .insight {
+    @apply w-full rounded-xl border bg-[var(--color-surface)] px-3.5 py-2.5 text-sm text-[var(--color-ink)] outline-none transition-colors;
+    border-color: var(--color-border);
+    min-height: 44px;
+  }
+  .insight:focus {
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 3px var(--color-primary-soft);
+  }
+  textarea.insight {
+    min-height: auto;
+  }
+
+  .label {
+    @apply mb-1.5 block text-sm font-medium text-[var(--color-body)];
+  }
+
+  .nav-link {
+    @apply flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm transition-colors duration-150;
+    color: var(--color-body);
+    cursor: pointer;
+  }
+  .nav-link:hover {
+    background: var(--color-primary-soft);
+    color: var(--color-primary-strong);
+  }
+  .nav-link-active {
+    background: var(--color-primary-soft);
+    color: var(--color-primary-strong);
+    font-weight: 500;
+  }
+
+  .stat-value {
+    @apply mt-1 text-3xl font-semibold tracking-tight;
+    font-family: var(--font-display), var(--font-body), sans-serif;
+  }
+
+  .section-title {
+    @apply text-base font-semibold;
+  }
+
+  /* Focus visibility for interactive elements */
+  :where(a, button, [role="button"], input, select, textarea, [tabindex]) {
+    outline: none;
+  }
+  :where(a, button, [role="button"], [tabindex]):focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+
+  /* Cursor pointer on clickable regions */
+  a[href], button, [role="button"], label[for], select {
+    cursor: pointer;
+  }
+}
+
+/* Reduced helper: status badge palettes derived from tokens */
+.badge-neutral {
+  background: var(--color-primary-soft);
+  color: var(--color-primary-strong);
+}
+.badge-good {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+.badge-warn {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+.badge-bad {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+.badge-info {
+  background: var(--color-info-soft);
+  color: var(--color-info);
+}
+.badge-mute {
+  background: #eef2f3;
+  color: var(--color-muted);
+}

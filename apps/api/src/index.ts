@@ -1,0 +1,51 @@
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { AppEnv } from './types';
+import { errorHandler, notFound, logger } from './middlewares/error';
+import authRoutes from './routes/auth';
+import orgRoutes from './routes/organizations';
+import partnerRoutes from './routes/partners';
+import umkmRoutes from './routes/umkms';
+import serviceRoutes from './routes/services';
+import srRoutes from './routes/serviceRequests';
+import commissionRoutes from './routes/commissions';
+import pksRoutes from './routes/pks';
+import followUpRoutes from './routes/followUps';
+import notifRoutes from './routes/notifications';
+import docRoutes from './routes/documents';
+import reportRoutes from './routes/reports';
+import dashRoutes from './routes/dashboard';
+
+export const app = new Hono<AppEnv>();
+
+app.use('*', logger);
+app.use(
+  '*',
+  cors({
+    origin: (origin) => origin ?? '*',
+    allowMethods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowHeaders: ['Content-Type', 'Authorization'],
+  }),
+);
+
+app.onError(errorHandler);
+app.notFound(notFound);
+
+app.get('/health', (c) => c.json({ status: 'ok', service: 'mitraos' }));
+
+app.route('/api/auth', authRoutes);
+app.route('/api/organizations', orgRoutes);
+app.route('/api/partners', partnerRoutes);
+app.route('/api/umkms', umkmRoutes);
+app.route('/api/services', serviceRoutes);
+app.route('/api/service-requests', srRoutes);
+app.route('/api/commissions', commissionRoutes);
+app.route('/api/pks', pksRoutes);
+app.route('/api/follow-ups', followUpRoutes);
+app.route('/api/notifications', notifRoutes);
+app.route('/api/documents', docRoutes);
+app.route('/api/reports', reportRoutes);
+app.route('/api/dashboard', dashRoutes);
+
+// Local dev entrypoint uses @hono/node-server; for Vercel use handler.
+export const handler = app.fetch;

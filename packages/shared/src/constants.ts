@@ -1,0 +1,114 @@
+// MITRAOS — shared constants (system-level enums only, NOT hardcoded business rules)
+
+export const ROLE_CODES = [
+  'platform_admin',
+  'organization_admin',
+  'manager',
+  'admin',
+  'pendamping',
+  'partner',
+] as const;
+export type RoleCode = (typeof ROLE_CODES)[number];
+
+export const PARTNER_STATUS = ['DRAFT', 'PENDING_VERIFICATION', 'ACTIVE', 'SUSPENDED', 'INACTIVE'] as const;
+export type PartnerStatus = (typeof PARTNER_STATUS)[number];
+
+export const PARTNER_TYPES = [
+  'INDIVIDUAL_PARTNER',
+  'AGENT',
+  'REFERRAL_PARTNER',
+  'FIELD_PARTNER',
+  'BUSINESS_PARTNER',
+  'COMMUNITY',
+  'INSTITUTION',
+  'CORPORATE',
+  'OTHER',
+] as const;
+export type PartnerType = (typeof PARTNER_TYPES)[number];
+
+export const UMKM_RELATIONSHIP = [
+  'PROSPECT',
+  'CONTACTED',
+  'ASSESSMENT',
+  'ACTIVE_CLIENT',
+  'COMPLETED',
+  'INACTIVE',
+] as const;
+export type UmkmRelationship = (typeof UMKM_RELATIONSHIP)[number];
+
+// Service workflow state machine
+export const SERVICE_STATUS = [
+  'LEAD',
+  'CONTACTED',
+  'ASSESSMENT',
+  'SERVICE_RECOMMENDED',
+  'SERVICE_REQUEST',
+  'SUBMITTED',
+  'VERIFICATION',
+  'WAITING_DOCUMENT',
+  'ASSIGNED',
+  'IN_PROGRESS',
+  'WAITING_CUSTOMER',
+  'COMPLETED',
+  'CLOSED',
+  'COMMISSION_GENERATED',
+  'COMMISSION_PAID',
+] as const;
+export type ServiceStatus = (typeof SERVICE_STATUS)[number];
+
+// Legal transitions (approved by permission only)
+export const SERVICE_TRANSITIONS: Record<string, string[]> = {
+  LEAD: ['CONTACTED'],
+  CONTACTED: ['ASSESSMENT', 'LOST'],
+  ASSESSMENT: ['SERVICE_RECOMMENDED', 'CONTACTED'],
+  SERVICE_RECOMMENDED: ['SERVICE_REQUEST'],
+  SERVICE_REQUEST: ['VERIFICATION'],
+  VERIFICATION: ['WAITING_DOCUMENT', 'SERVICE_REQUEST'],
+  WAITING_DOCUMENT: ['ASSIGNED'],
+  ASSIGNED: ['IN_PROGRESS'],
+  IN_PROGRESS: ['WAITING_CUSTOMER', 'COMPLETED'],
+  WAITING_CUSTOMER: ['IN_PROGRESS', 'COMPLETED'],
+  COMPLETED: ['CLOSED'],
+  CLOSED: ['COMMISSION_GENERATED'],
+  COMMISSION_GENERATED: ['COMMISSION_PAID'],
+};
+
+export const ASSIGNMENT_STATUS = ['ASSIGNED', 'ACCEPTED', 'IN_PROGRESS', 'COMPLETED', 'REJECTED'] as const;
+export const TASK_STATUS = ['TODO', 'IN_PROGRESS', 'DONE'] as const;
+export const FOLLOW_UP_TYPES = [
+  'WHATSAPP',
+  'PHONE',
+  'VISIT',
+  'MEETING',
+  'DOCUMENT_FOLLOWUP',
+  'PAYMENT_FOLLOWUP',
+  'SERVICE_FOLLOWUP',
+] as const;
+export const FOLLOW_UP_STATUS = ['PENDING', 'DONE', 'OVERDUE', 'CANCELLED'] as const;
+
+export const PKS_STATUS = [
+  'DRAFT',
+  'IN_REVIEW',
+  'NEGOTIATION',
+  'READY_TO_SIGN',
+  'SIGNED',
+  'ACTIVE',
+  'EXPIRING_SOON',
+  'EXPIRED',
+  'TERMINATED',
+] as const;
+export type PksStatus = (typeof PKS_STATUS)[number];
+
+export const PKS_TYPES = ['INDIVIDUAL_PARTNER', 'BUSINESS_PARTNER', 'INSTITUTION', 'CORPORATE', 'COMMUNITY', 'OTHER'] as const;
+export type PksType = (typeof PKS_TYPES)[number];
+
+export const COMMISSION_STATUS = ['PENDING', 'QUALIFIED', 'APPROVED', 'PROCESSING', 'PAID', 'CANCELLED', 'REVERSED'] as const;
+export type CommissionStatus = (typeof COMMISSION_STATUS)[number];
+
+export const COMMISSION_TYPES = ['COMMISSION_CLOSING', 'PENDAMPINGAN_FEE'] as const;
+export type CommissionType = (typeof COMMISSION_TYPES)[number];
+
+export const DOCUMENT_STATUS = ['UPLOADED', 'UNDER_REVIEW', 'VERIFIED', 'REJECTED', 'NEED_REVISION'] as const;
+
+// NB: any constants here are SYSTEM enums. Business config (prices, fees, service catalog,
+// PKS rules) must live in DB rows and be editable per organization.
