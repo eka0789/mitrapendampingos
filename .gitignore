@@ -24,3 +24,6 @@ supabase/.temp/
 
 # Keep built API bundle (Vercel function imports ../dist/index.js)
 !apps/api/dist/
+
+.vercel
+.env*
