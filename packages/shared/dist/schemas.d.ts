@@ -183,6 +183,86 @@ export declare const pksCreateSchema: z.ZodObject<{
     party_type?: string | undefined;
     area?: string | undefined;
 }>;
+export declare const pksRenewalSchema: z.ZodObject<{
+    new_end_date: z.ZodString;
+    renewal_note: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    new_end_date: string;
+    renewal_note?: string | undefined;
+}, {
+    new_end_date: string;
+    renewal_note?: string | undefined;
+}>;
+export declare const documentUploadSchema: z.ZodObject<{
+    document_type_id: z.ZodOptional<z.ZodString>;
+    umkm_id: z.ZodOptional<z.ZodString>;
+    service_request_id: z.ZodOptional<z.ZodString>;
+    pks_id: z.ZodOptional<z.ZodString>;
+    name: z.ZodString;
+    storage_path: z.ZodString;
+    mime_type: z.ZodOptional<z.ZodString>;
+    file_size: z.ZodOptional<z.ZodNumber>;
+}, "strip", z.ZodTypeAny, {
+    name: string;
+    storage_path: string;
+    umkm_id?: string | undefined;
+    document_type_id?: string | undefined;
+    service_request_id?: string | undefined;
+    pks_id?: string | undefined;
+    mime_type?: string | undefined;
+    file_size?: number | undefined;
+}, {
+    name: string;
+    storage_path: string;
+    umkm_id?: string | undefined;
+    document_type_id?: string | undefined;
+    service_request_id?: string | undefined;
+    pks_id?: string | undefined;
+    mime_type?: string | undefined;
+    file_size?: number | undefined;
+}>;
+export declare const assignmentProgressSchema: z.ZodObject<{
+    progress_percent: z.ZodNumber;
+    note: z.ZodOptional<z.ZodString>;
+    milestone: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    progress_percent: number;
+    note?: string | undefined;
+    milestone?: string | undefined;
+}, {
+    progress_percent: number;
+    note?: string | undefined;
+    milestone?: string | undefined;
+}>;
+export declare const taskCreateSchema: z.ZodObject<{
+    title: z.ZodString;
+    description: z.ZodOptional<z.ZodString>;
+    due_at: z.ZodOptional<z.ZodString>;
+    assigned_to: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    title: string;
+    description?: string | undefined;
+    due_at?: string | undefined;
+    assigned_to?: string | undefined;
+}, {
+    title: string;
+    description?: string | undefined;
+    due_at?: string | undefined;
+    assigned_to?: string | undefined;
+}>;
+export declare const serviceStatusTransitionSchema: z.ZodObject<{
+    new_status: z.ZodString;
+    note: z.ZodOptional<z.ZodString>;
+    override: z.ZodOptional<z.ZodBoolean>;
+}, "strip", z.ZodTypeAny, {
+    new_status: string;
+    note?: string | undefined;
+    override?: boolean | undefined;
+}, {
+    new_status: string;
+    note?: string | undefined;
+    override?: boolean | undefined;
+}>;
 export declare const okSchema: z.ZodObject<{
     data: z.ZodAny;
     meta: z.ZodOptional<z.ZodAny>;
@@ -220,3 +300,8 @@ export type RegisterInput = z.infer<typeof registerSchema>;
 export type UmkmCreateInput = z.infer<typeof umkmCreateSchema>;
 export type ServiceRequestInput = z.infer<typeof serviceRequestSchema>;
 export type PksCreateInput = z.infer<typeof pksCreateSchema>;
+export type PksRenewalInput = z.infer<typeof pksRenewalSchema>;
+export type DocumentUploadInput = z.infer<typeof documentUploadSchema>;
+export type AssignmentProgressInput = z.infer<typeof assignmentProgressSchema>;
+export type TaskCreateInput = z.infer<typeof taskCreateSchema>;
+export type ServiceStatusTransitionInput = z.infer<typeof serviceStatusTransitionSchema>;

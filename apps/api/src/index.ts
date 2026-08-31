@@ -15,6 +15,9 @@ import notifRoutes from './routes/notifications';
 import docRoutes from './routes/documents';
 import reportRoutes from './routes/reports';
 import dashRoutes from './routes/dashboard';
+import assignmentRoutes from './routes/assignments';
+import knowledgeRoutes from './routes/knowledge';
+import activityLogRoutes from './routes/activityLogs';
 
 export const app = new Hono<AppEnv>();
 
@@ -47,6 +50,9 @@ app.route('/api/notifications', notifRoutes);
 app.route('/api/documents', docRoutes);
 app.route('/api/reports', reportRoutes);
 app.route('/api/dashboard', dashRoutes);
+app.route('/api/assignments', assignmentRoutes);
+app.route('/api/knowledge', knowledgeRoutes);
+app.route('/api/activity-logs', activityLogRoutes);
 
 // Local dev entrypoint uses @hono/node-server; for Vercel use handler.
 export const handler = app.fetch;

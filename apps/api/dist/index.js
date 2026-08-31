@@ -17834,7 +17834,13 @@ var require_main3 = __commonJS({
 });
 
 // ../../packages/shared/src/constants.ts
-var PARTNER_TYPES, FOLLOW_UP_TYPES, FOLLOW_UP_STATUS, PKS_TYPES, COMMISSION_STATUS, COMMISSION_TYPES;
+function canTransitionService(currentStatus, nextStatus) {
+  if (currentStatus === nextStatus) return true;
+  const allowed = SERVICE_TRANSITIONS[currentStatus];
+  if (!allowed) return false;
+  return allowed.includes(nextStatus);
+}
+var PARTNER_TYPES, SERVICE_TRANSITIONS, FOLLOW_UP_TYPES, FOLLOW_UP_STATUS, PKS_TYPES, COMMISSION_STATUS, COMMISSION_TYPES;
 var init_constants = __esm({
   "../../packages/shared/src/constants.ts"() {
     "use strict";
@@ -17849,6 +17855,23 @@ var init_constants = __esm({
       "CORPORATE",
       "OTHER"
     ];
+    SERVICE_TRANSITIONS = {
+      LEAD: ["CONTACTED", "LOST"],
+      CONTACTED: ["ASSESSMENT", "LOST"],
+      ASSESSMENT: ["SERVICE_RECOMMENDED", "CONTACTED", "LOST"],
+      SERVICE_RECOMMENDED: ["SERVICE_REQUEST", "SUBMITTED"],
+      SERVICE_REQUEST: ["SUBMITTED", "VERIFICATION"],
+      SUBMITTED: ["VERIFICATION", "WAITING_DOCUMENT", "CANCELLED"],
+      VERIFICATION: ["ASSIGNED", "WAITING_DOCUMENT", "IN_PROGRESS", "CANCELLED"],
+      WAITING_DOCUMENT: ["VERIFICATION", "ASSIGNED", "IN_PROGRESS"],
+      ASSIGNED: ["IN_PROGRESS", "WAITING_CUSTOMER", "COMPLETED"],
+      IN_PROGRESS: ["WAITING_CUSTOMER", "WAITING_DOCUMENT", "COMPLETED"],
+      WAITING_CUSTOMER: ["IN_PROGRESS", "COMPLETED"],
+      COMPLETED: ["CLOSED", "COMMISSION_GENERATED"],
+      CLOSED: ["COMMISSION_GENERATED"],
+      COMMISSION_GENERATED: ["COMMISSION_PAID"],
+      COMMISSION_PAID: []
+    };
     FOLLOW_UP_TYPES = [
       "WHATSAPP",
       "PHONE",
@@ -17873,7 +17896,7 @@ var init_types2 = __esm({
 });
 
 // ../../packages/shared/src/schemas.ts
-var loginSchema, registerSchema, organizationCreateSchema, partnerProfileSchema, partnerPartnershipSchema, umkmCreateSchema, serviceRequestSchema, followUpSchema, pksCreateSchema, okSchema, errSchema;
+var loginSchema, registerSchema, organizationCreateSchema, partnerProfileSchema, partnerPartnershipSchema, umkmCreateSchema, serviceRequestSchema, followUpSchema, pksCreateSchema, pksRenewalSchema, documentUploadSchema, assignmentProgressSchema, taskCreateSchema, serviceStatusTransitionSchema, okSchema, errSchema;
 var init_schemas = __esm({
   "../../packages/shared/src/schemas.ts"() {
     "use strict";
@@ -17943,6 +17966,36 @@ var init_schemas = __esm({
       party_type: external_exports.string().optional(),
       area: external_exports.string().optional(),
       service_ids: external_exports.array(external_exports.string()).optional()
+    });
+    pksRenewalSchema = external_exports.object({
+      new_end_date: external_exports.string().min(1, "Tanggal berakhir baru wajib diisi"),
+      renewal_note: external_exports.string().optional()
+    });
+    documentUploadSchema = external_exports.object({
+      document_type_id: external_exports.string().optional(),
+      umkm_id: external_exports.string().optional(),
+      service_request_id: external_exports.string().optional(),
+      pks_id: external_exports.string().optional(),
+      name: external_exports.string().min(1, "Nama dokumen wajib diisi"),
+      storage_path: external_exports.string().min(1, "Path dokumen wajib diisi"),
+      mime_type: external_exports.string().optional(),
+      file_size: external_exports.number().optional()
+    });
+    assignmentProgressSchema = external_exports.object({
+      progress_percent: external_exports.number().min(0).max(100),
+      note: external_exports.string().optional(),
+      milestone: external_exports.string().optional()
+    });
+    taskCreateSchema = external_exports.object({
+      title: external_exports.string().min(1, "Judul tugas wajib diisi"),
+      description: external_exports.string().optional(),
+      due_at: external_exports.string().optional(),
+      assigned_to: external_exports.string().optional()
+    });
+    serviceStatusTransitionSchema = external_exports.object({
+      new_status: external_exports.string().min(1, "Status baru wajib diisi"),
+      note: external_exports.string().optional(),
+      override: external_exports.boolean().optional()
     });
     okSchema = external_exports.object({ data: external_exports.any(), meta: external_exports.any().optional() });
     errSchema = external_exports.object({ error: external_exports.object({ code: external_exports.string(), message: external_exports.string() }) });
@@ -18023,53 +18076,100 @@ async function findActiveRule(admin, orgId, serviceId, atDate = (/* @__PURE__ */
     expiry_date: picked.expiry_date
   };
 }
-async function generateCommissionForCompletion(admin, orgId, serviceRequestId, partnerId, umkmId, serviceIds) {
+async function generateCommissionForCompletion(admin, orgId, serviceRequestId, partnerId, umkmId, serviceIds, pendampingId) {
   let created = 0;
   let skipped = 0;
+  let closingCreated = 0;
+  let feeCreated = 0;
+  let effectivePendampingId = pendampingId;
+  if (!effectivePendampingId) {
+    const { data: asRow } = await admin.from("assignments").select("pendamping_id").eq("service_request_id", serviceRequestId).maybeSingle();
+    effectivePendampingId = asRow?.pendamping_id ?? null;
+  }
   for (const serviceId of serviceIds) {
     const rule = await findActiveRule(admin, orgId, serviceId);
     if (!rule) {
       skipped += 1;
       continue;
     }
-    const key = `${serviceRequestId}:${COMMISSION_TYPES[0]}:${serviceId}`;
-    const { data: existing } = await admin.from("commissions").select("id").eq("idempotency_key", key).maybeSingle();
-    if (existing) {
+    const closingKey = `${serviceRequestId}:${COMMISSION_TYPES[0]}:${serviceId}`;
+    const { data: existingClosing } = await admin.from("commissions").select("id").eq("idempotency_key", closingKey).maybeSingle();
+    if (!existingClosing) {
+      const closingAmount = Number(rule.commission_closing);
+      const { data: comRow, error } = await admin.from("commissions").insert({
+        organization_id: orgId,
+        partner_id: partnerId,
+        umkm_id: umkmId,
+        service_request_id: serviceRequestId,
+        service_id: serviceId,
+        commission_rule_id: rule.id,
+        type: "COMMISSION_CLOSING",
+        status: "QUALIFIED",
+        amount: closingAmount,
+        base_price_snapshot: rule.price,
+        commission_closing_snapshot: rule.commission_closing,
+        commission_pendamping_fee_snapshot: rule.commission_pendamping_fee ?? null,
+        rule_effective_date: rule.effective_date ?? null,
+        qualified_at: (/* @__PURE__ */ new Date()).toISOString(),
+        idempotency_key: closingKey
+      }).select("id").single();
+      if (error) throw new Error("Gagal membuat komisi closing: " + error.message);
+      created += 1;
+      closingCreated += 1;
+      await admin.from("partner_earnings").insert({
+        organization_id: orgId,
+        partner_id: partnerId,
+        commission_id: comRow?.id ?? null,
+        umkm_id: umkmId,
+        service_request_id: serviceRequestId,
+        type: "COMMISSION_CLOSING",
+        amount: closingAmount,
+        status: "QUALIFIED",
+        occurred_at: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    } else {
       skipped += 1;
-      continue;
     }
-    const amount = Number(rule.commission_closing);
-    const { error } = await admin.from("commissions").insert({
-      organization_id: orgId,
-      partner_id: partnerId,
-      umkm_id: umkmId,
-      service_request_id: serviceRequestId,
-      service_id: serviceId,
-      commission_rule_id: rule.id,
-      type: "COMMISSION_CLOSING",
-      status: "QUALIFIED",
-      amount,
-      base_price_snapshot: rule.price,
-      commission_closing_snapshot: rule.commission_closing,
-      commission_pendamping_fee_snapshot: rule.commission_pendamping_fee ?? null,
-      rule_effective_date: rule.effective_date ?? null,
-      qualified_at: (/* @__PURE__ */ new Date()).toISOString(),
-      idempotency_key: key
-    });
-    if (error) throw new Error("Gagal membuat komisi: " + error.message);
-    created += 1;
-    await admin.from("partner_earnings").insert({
-      organization_id: orgId,
-      partner_id: partnerId,
-      umkm_id: umkmId,
-      service_request_id: serviceRequestId,
-      type: "COMMISSION_CLOSING",
-      amount,
-      status: "QUALIFIED",
-      occurred_at: (/* @__PURE__ */ new Date()).toISOString()
-    });
+    if (effectivePendampingId && rule.commission_pendamping_fee && Number(rule.commission_pendamping_fee) > 0) {
+      const feeKey = `${serviceRequestId}:${COMMISSION_TYPES[1]}:${serviceId}`;
+      const { data: existingFee } = await admin.from("commissions").select("id").eq("idempotency_key", feeKey).maybeSingle();
+      if (!existingFee) {
+        const feeAmount = Number(rule.commission_pendamping_fee);
+        const { data: feeComRow, error: feeErr } = await admin.from("commissions").insert({
+          organization_id: orgId,
+          partner_id: effectivePendampingId,
+          umkm_id: umkmId,
+          service_request_id: serviceRequestId,
+          service_id: serviceId,
+          commission_rule_id: rule.id,
+          type: "PENDAMPINGAN_FEE",
+          status: "QUALIFIED",
+          amount: feeAmount,
+          base_price_snapshot: rule.price,
+          commission_closing_snapshot: rule.commission_closing,
+          commission_pendamping_fee_snapshot: rule.commission_pendamping_fee,
+          rule_effective_date: rule.effective_date ?? null,
+          qualified_at: (/* @__PURE__ */ new Date()).toISOString(),
+          idempotency_key: feeKey
+        }).select("id").single();
+        if (feeErr) throw new Error("Gagal membuat fee pendampingan: " + feeErr.message);
+        created += 1;
+        feeCreated += 1;
+        await admin.from("partner_earnings").insert({
+          organization_id: orgId,
+          partner_id: effectivePendampingId,
+          commission_id: feeComRow?.id ?? null,
+          umkm_id: umkmId,
+          service_request_id: serviceRequestId,
+          type: "PENDAMPINGAN_FEE",
+          amount: feeAmount,
+          status: "QUALIFIED",
+          occurred_at: (/* @__PURE__ */ new Date()).toISOString()
+        });
+      }
+    }
   }
-  return { created, skipped };
+  return { created, skipped, closing: closingCreated, fee: feeCreated };
 }
 var init_commission = __esm({
   "src/services/commission.ts"() {
@@ -28571,26 +28671,112 @@ var services_default = serviceRoutes;
 
 // src/routes/serviceRequests.ts
 init_src();
+
+// src/services/pksEligibility.ts
+async function checkPksEligibility(admin, orgId, partnerId, serviceIds, umkmLocation, atDate = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)) {
+  const { data: pksParties } = await admin.from("pks_parties").select("pks_id").eq("partner_id", partnerId);
+  const pksIdsFromParties = (pksParties ?? []).map((p) => p.pks_id);
+  let q = admin.from("pkss").select("id, pks_number, status, start_date, end_date, expiry_date, pks_services(service_id, is_covered), pks_scope(area)").eq("organization_id", orgId).eq("status", "ACTIVE").is("deleted_at", null);
+  if (pksIdsFromParties.length > 0) {
+    q = q.in("id", pksIdsFromParties);
+  }
+  const { data: activePksList, error } = await q;
+  if (error || !activePksList || activePksList.length === 0) {
+    return {
+      eligible: false,
+      reason: "Mitra belum memiliki PKS aktif dalam organisasi ini. Silakan hubungi Admin."
+    };
+  }
+  for (const pks of activePksList) {
+    if (pks.start_date && pks.start_date > atDate) continue;
+    if (pks.end_date && pks.end_date < atDate) continue;
+    const coveredServiceIds = (pks.pks_services ?? []).filter((s) => s.is_covered).map((s) => s.service_id);
+    if (coveredServiceIds.length > 0) {
+      const allCovered = serviceIds.every((sid) => coveredServiceIds.includes(sid));
+      if (!allCovered) {
+        continue;
+      }
+    }
+    const coveredAreas = (pks.pks_scope ?? []).map((sc) => (sc.area || "").toLowerCase());
+    if (coveredAreas.length > 0 && umkmLocation) {
+      const umkmCity = (umkmLocation.city || umkmLocation.regency || "").toLowerCase();
+      if (umkmCity) {
+        const areaMatched = coveredAreas.some((a) => umkmCity.includes(a) || a.includes(umkmCity));
+        if (!areaMatched && !coveredAreas.includes("semua area") && !coveredAreas.includes("nasional")) {
+          continue;
+        }
+      }
+    }
+    return {
+      eligible: true,
+      pksId: pks.id,
+      coveredServices: coveredServiceIds,
+      coveredAreas
+    };
+  }
+  return {
+    eligible: false,
+    reason: "Layanan atau area UMKM belum tercakup dalam PKS aktif Anda. Silakan hubungi Admin."
+  };
+}
+
+// src/routes/serviceRequests.ts
 var srRoutes = new Hono2();
 srRoutes.use("*", authMiddleware, requireOrg);
-srRoutes.get("/", requirePermission("service_requests.verify"), async (c) => {
+srRoutes.get("/", async (c) => {
   const ctx = c.get("ctx");
-  const { status, partner_id } = c.req.query();
-  let q = getAdminClient().from("service_requests").select("*").eq("organization_id", ctx.orgId).order("submitted_at", { ascending: false });
+  const { status, partner_id, umkm_id } = c.req.query();
+  const admin = getAdminClient();
+  let q = admin.from("service_requests").select("*, umkms(nama_usaha, nama_pemilik, whatsapp), partners(full_name, email), service_request_items(id, service_id, nama_layanan, price_snapshot, status)").eq("organization_id", ctx.orgId).order("submitted_at", { ascending: false });
+  const role = ctx.roleCodes[0];
+  if (role === "partner" && ctx.partnerId) {
+    q = q.eq("partner_id", ctx.partnerId);
+  } else if (partner_id) {
+    q = q.eq("partner_id", partner_id);
+  }
+  if (umkm_id) q = q.eq("umkm_id", umkm_id);
   if (status) q = q.eq("status", status);
-  if (partner_id) q = q.eq("partner_id", partner_id);
   const { data, error } = await q;
   if (error) return c.json({ error: { code: "SR_LIST_FAILED", message: "Gagal memuat request: " + error.message } }, 500);
   return c.json({ data: data ?? [] });
+});
+srRoutes.get("/:id", async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: sr, error } = await admin.from("service_requests").select("*, umkms(*), partners(id, full_name, email), service_request_items(*), service_status_history(*), assignments(*, partners(id, full_name))").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (error || !sr) return c.json({ error: { code: "NOT_FOUND", message: "Service request tidak ditemukan." } }, 404);
+  return c.json({ data: sr });
 });
 srRoutes.post("/", zValidator("json", serviceRequestSchema), requirePermission("service_requests.submit"), async (c) => {
   const ctx = c.get("ctx");
   const { umkm_id, service_ids, note } = c.req.parsed;
   const admin = getAdminClient();
-  const { data: myPartner } = await admin.from("partners").select("id").eq("organization_id", ctx.orgId).eq("status", "ACTIVE").in("email", [ctx.email ?? ""]).maybeSingle();
-  const partnerId = myPartner?.id ?? null;
+  const { data: myPartner } = await admin.from("partners").select("id, full_name").eq("organization_id", ctx.orgId).eq("status", "ACTIVE").in("email", [ctx.email ?? ""]).maybeSingle();
+  const partnerId = myPartner?.id ?? ctx.partnerId ?? null;
   if (!partnerId) {
     return c.json({ error: { code: "PARTNER_INACTIVE", message: "Anda belum menjadi mitra aktif. Silakan selesaikan onboarding terlebih dahulu." } }, 403);
+  }
+  const { data: umkm } = await admin.from("umkms").select("id, nama_usaha, kota_kabupaten, kecamatan").eq("id", umkm_id).single();
+  if (!umkm) {
+    return c.json({ error: { code: "UMKM_NOT_FOUND", message: "Data UMKM tidak ditemukan." } }, 404);
+  }
+  const pksCheck = await checkPksEligibility(
+    admin,
+    ctx.orgId,
+    partnerId,
+    service_ids,
+    { city: umkm.kota_kabupaten, regency: umkm.kecamatan }
+  );
+  const body = await c.req.json().catch(() => ({}));
+  const isOverride = !!body.override && (ctx.isPlatformAdmin || ctx.roleCodes.includes("admin") || ctx.roleCodes.includes("organization_admin"));
+  if (!pksCheck.eligible && !isOverride) {
+    return c.json({
+      error: {
+        code: "PKS_NOT_ELIGIBLE",
+        message: pksCheck.reason ?? "Layanan ini belum tercakup dalam PKS aktif Anda. Silakan hubungi Admin."
+      }
+    }, 422);
   }
   const { data: services } = await admin.from("services").select("id, name, price").in("id", service_ids);
   const svcMap = new Map((services ?? []).map((s) => [s.id, s]));
@@ -28600,20 +28786,51 @@ srRoutes.post("/", zValidator("json", serviceRequestSchema), requirePermission("
     partner_id: partnerId,
     status: "SUBMITTED",
     submitted_at: (/* @__PURE__ */ new Date()).toISOString(),
-    pks_id: null
+    pks_id: pksCheck.pksId ?? null
   }).select("*").single();
   if (error) return c.json({ error: { code: "SR_CREATE_FAILED", message: "Gagal membuat request: " + error.message } }, 500);
+  const serviceNames = [];
   for (const sid of service_ids) {
     const svc = svcMap.get(sid);
+    const sName = svc?.name ?? "Layanan";
+    serviceNames.push(sName);
     await admin.from("service_request_items").insert({
       service_request_id: sr?.id,
       service_id: sid,
-      nama_layanan: svc?.name ?? "Layanan",
+      nama_layanan: sName,
       price_snapshot: svc?.price ?? 0,
       status: "PENDING"
     });
-    if (note) await admin.from("service_status_history").insert({ service_request_id: sr?.id, new_status: "SUBMITTED", note });
   }
+  await admin.from("service_status_history").insert({
+    service_request_id: sr?.id,
+    user_id: ctx.userId,
+    new_status: "SUBMITTED",
+    note: note || (isOverride ? "Dibuat dengan override admin" : "Permintaan layanan diajukan oleh mitra")
+  });
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "partner",
+    actor_id: ctx.userId,
+    entity_type: "service_request",
+    entity_id: sr?.id,
+    action: "service_request.created",
+    payload: {
+      umkm_id,
+      umkm_name: umkm.nama_usaha,
+      services: serviceNames,
+      partner_id: partnerId,
+      pks_id: pksCheck.pksId ?? null,
+      override: isOverride
+    }
+  });
+  await admin.from("notifications").insert({
+    organization_id: ctx.orgId,
+    type: "service_request",
+    title: "Permintaan Layanan Baru",
+    message: `Mitra ${myPartner.full_name ?? ""} mengajukan layanan (${serviceNames.join(", ")}) untuk ${umkm.nama_usaha}.`,
+    metadata: { service_request_id: sr?.id, umkm_id }
+  });
   await admin.from("umkms").update({ relationship_status: "ACTIVE_CLIENT" }).eq("id", umkm_id);
   return c.json({ data: sr, meta: { items: service_ids.length } }, 201);
 });
@@ -28622,20 +28839,52 @@ srRoutes.post("/:id/status", requirePermission("service_requests.verify"), async
   const id = c.req.param("id");
   const body = await c.req.json().catch(() => ({}));
   const admin = getAdminClient();
-  const { data: cur } = await admin.from("service_requests").select("status").eq("id", id).single();
+  const { data: cur } = await admin.from("service_requests").select("status, umkm_id, partner_id").eq("id", id).single();
   if (!cur) return c.json({ error: { code: "NOT_FOUND", message: "Request tidak ditemukan." } }, 404);
   const oldStatus = cur.status;
-  if (oldStatus === body.new_status) return c.json({ data: { ok: true, noop: true } });
-  const { error } = await admin.from("service_requests").update({ status: body.new_status }).eq("id", id);
+  const newStatus = body.new_status;
+  if (!newStatus) return c.json({ error: { code: "VALIDATION_ERROR", message: "Status baru wajib diisi." } }, 422);
+  if (oldStatus === newStatus) return c.json({ data: { ok: true, noop: true } });
+  const isAllowed = canTransitionService(oldStatus, newStatus);
+  const isOverride = !!body.override && (ctx.isPlatformAdmin || ctx.roleCodes.includes("admin") || ctx.roleCodes.includes("organization_admin"));
+  if (!isAllowed && !isOverride) {
+    const allowedNext = SERVICE_TRANSITIONS[oldStatus] || [];
+    return c.json({
+      error: {
+        code: "INVALID_STATUS_TRANSITION",
+        message: `Transisi status dari '${oldStatus}' ke '${newStatus}' tidak diizinkan. Status berikutnya yang sah: ${allowedNext.join(", ") || "tidak ada"}.`
+      }
+    }, 422);
+  }
+  const { error } = await admin.from("service_requests").update({ status: newStatus }).eq("id", id);
   if (error) return c.json({ error: { code: "STATUS_UPDATE_FAILED", message: "Gagal mengubah status: " + error.message } }, 500);
   await admin.from("service_status_history").insert({
     service_request_id: id,
     user_id: ctx.userId,
     old_status: oldStatus,
-    new_status: body.new_status,
-    note: body.note ?? null
+    new_status: newStatus,
+    note: body.note ?? (isOverride ? "Status diubah dengan override admin" : null)
   });
-  return c.json({ data: { id, old_status: oldStatus, new_status: body.new_status } });
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "user",
+    actor_id: ctx.userId,
+    entity_type: "service_request",
+    entity_id: id,
+    action: "service_request.status_changed",
+    payload: { old_status: oldStatus, new_status: newStatus, note: body.note, override: isOverride }
+  });
+  if (cur.partner_id) {
+    await admin.from("notifications").insert({
+      organization_id: ctx.orgId,
+      partner_id: cur.partner_id,
+      type: "status_changed",
+      title: "Status Layanan Diperbarui",
+      message: `Status permintaan layanan Anda kini: ${newStatus}.`,
+      metadata: { service_request_id: id }
+    });
+  }
+  return c.json({ data: { id, old_status: oldStatus, new_status: newStatus } });
 });
 srRoutes.post("/:id/assign", requirePermission("service_requests.assign"), async (c) => {
   const ctx = c.get("ctx");
@@ -28653,7 +28902,30 @@ srRoutes.post("/:id/assign", requirePermission("service_requests.assign"), async
   });
   if (asErr) return c.json({ error: { code: "ASSIGN_FAILED", message: "Gagal menugaskan: " + asErr.message } }, 500);
   await admin.from("service_requests").update({ status: "ASSIGNED" }).eq("id", id);
-  await admin.from("service_status_history").insert({ service_request_id: id, user_id: ctx.userId, old_status: "VERIFICATION", new_status: "ASSIGNED", note: "Ditugaskan ke pendamping." });
+  await admin.from("service_status_history").insert({
+    service_request_id: id,
+    user_id: ctx.userId,
+    old_status: "VERIFICATION",
+    new_status: "ASSIGNED",
+    note: body.note ?? "Ditugaskan ke pendamping teknis."
+  });
+  await admin.from("notifications").insert({
+    organization_id: ctx.orgId,
+    partner_id: pendampingId,
+    type: "assignment",
+    title: "Penugasan Layanan Baru",
+    message: "Anda telah ditugaskan untuk mendampingi pelaksanaan layanan UMKM.",
+    metadata: { service_request_id: id }
+  });
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "user",
+    actor_id: ctx.userId,
+    entity_type: "service_request",
+    entity_id: id,
+    action: "service_request.assigned",
+    payload: { pendamping_id: pendampingId }
+  });
   return c.json({ data: { id, status: "ASSIGNED", pendamping_id: pendampingId } });
 });
 srRoutes.post("/:id/complete", requirePermission("service_requests.verify"), async (c) => {
@@ -28682,6 +28954,23 @@ srRoutes.post("/:id/complete", requirePermission("service_requests.verify"), asy
   if (!sr.umkm_id) return c.json({ error: { code: "NO_UMKM", message: "UMKM tidak ditemukan pada request ini." } }, 400);
   const umkmId = sr.umkm_id;
   const res = await generateCommissionForCompletion2(admin, ctx.orgId, id, partnerId, umkmId, serviceIds);
+  await admin.from("notifications").insert({
+    organization_id: ctx.orgId,
+    partner_id: partnerId,
+    type: "commission_generated",
+    title: "Layanan Selesai & Komisi Terbentuk",
+    message: "Layanan UMKM Anda telah selesai diverifikasi. Komisi closing telah diterbitkan.",
+    metadata: { service_request_id: id, commissions: res }
+  });
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "user",
+    actor_id: ctx.userId,
+    entity_type: "service_request",
+    entity_id: id,
+    action: "service_request.completed",
+    payload: { commissions: res }
+  });
   return c.json({ data: { id, status: "COMPLETED", commissions: res } });
 });
 var serviceRequests_default = srRoutes;
@@ -28785,7 +29074,7 @@ pksRoutes.get("/", async (c) => {
   const ctx = c.get("ctx");
   const { status } = c.req.query();
   const admin = getAdminClient();
-  const { data: all, error } = await admin.from("pkss").select("*").eq("organization_id", ctx.orgId).is("deleted_at", null).order("created_at", { ascending: false });
+  const { data: all, error } = await admin.from("pkss").select("*, pks_parties(id, name, party_role, party_type, is_primary), pks_scope(area), pks_services(service_id, is_covered, services(name))").eq("organization_id", ctx.orgId).is("deleted_at", null).order("created_at", { ascending: false });
   if (error) return c.json({ error: { code: "PKS_LIST_FAILED", message: "Gagal memuat PKS: " + error.message } }, 500);
   const now = /* @__PURE__ */ new Date();
   const list = all ?? [];
@@ -28805,6 +29094,14 @@ pksRoutes.get("/", async (c) => {
     data: filtered,
     meta: { active: activeCount, expiring_soon: expiring30, expired: expiredCount, total: list.length }
   });
+});
+pksRoutes.get("/:id", async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: pks, error } = await admin.from("pkss").select("*, pks_parties(*), pks_scope(*), pks_services(*, services(id, name, price)), pks_renewals(*)").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (error || !pks) return c.json({ error: { code: "NOT_FOUND", message: "PKS tidak ditemukan." } }, 404);
+  return c.json({ data: pks });
 });
 pksRoutes.post("/", zValidator("json", pksCreateSchema), async (c) => {
   const ctx = c.get("ctx");
@@ -28832,6 +29129,15 @@ pksRoutes.post("/", zValidator("json", pksCreateSchema), async (c) => {
     if (service_ids?.length) {
       for (const sid of service_ids) await admin.from("pks_services").insert({ pks_id: data.id, service_id: sid, is_covered: true });
     }
+    await admin.from("activity_logs").insert({
+      organization_id: ctx.orgId,
+      actor_type: "user",
+      actor_id: ctx.userId,
+      entity_type: "pks",
+      entity_id: data.id,
+      action: "pks.created",
+      payload: { pks_number: pksNumber, title, relationship_type }
+    });
   }
   return c.json({ data }, 201);
 });
@@ -28839,8 +29145,57 @@ pksRoutes.post("/:id/activate", async (c) => {
   const ctx = c.get("ctx");
   const id = c.req.param("id");
   const admin = getAdminClient();
-  await admin.from("pkss").update({ status: "ACTIVE", signed_date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), decided_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", id);
+  const { data: pks } = await admin.from("pkss").select("pks_number, title").eq("id", id).eq("organization_id", ctx.orgId).single();
+  if (!pks) return c.json({ error: { code: "NOT_FOUND", message: "PKS tidak ditemukan." } }, 404);
+  await admin.from("pkss").update({
+    status: "ACTIVE",
+    signed_date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+    decided_at: (/* @__PURE__ */ new Date()).toISOString()
+  }).eq("id", id);
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "user",
+    actor_id: ctx.userId,
+    entity_type: "pks",
+    entity_id: id,
+    action: "pks.activated",
+    payload: { pks_number: pks.pks_number, title: pks.title }
+  });
   return c.json({ data: { id, status: "ACTIVE" } });
+});
+pksRoutes.post("/:id/renew", async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const { data: pks } = await admin.from("pkss").select("*").eq("id", id).eq("organization_id", ctx.orgId).single();
+  if (!pks) return c.json({ error: { code: "NOT_FOUND", message: "PKS tidak ditemukan." } }, 404);
+  const previousEnd = pks.end_date ?? pks.expiry_date;
+  const newEndDate = body.new_end_date;
+  if (!newEndDate) return c.json({ error: { code: "VALIDATION_ERROR", message: "Tanggal berakhir baru wajib diisi." } }, 422);
+  await admin.from("pks_renewals").insert({
+    pks_id: id,
+    previous_end_date: previousEnd,
+    new_start_date: previousEnd ?? (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+    new_end_date: newEndDate,
+    renewed_by: ctx.userId,
+    renewal_note: body.renewal_note ?? null
+  });
+  await admin.from("pkss").update({
+    end_date: newEndDate,
+    expiry_date: newEndDate,
+    status: "ACTIVE"
+  }).eq("id", id);
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "user",
+    actor_id: ctx.userId,
+    entity_type: "pks",
+    entity_id: id,
+    action: "pks.renewed",
+    payload: { previous_end_date: previousEnd, new_end_date: newEndDate, note: body.renewal_note }
+  });
+  return c.json({ data: { id, status: "ACTIVE", expiry_date: newEndDate } });
 });
 var pks_default = pksRoutes;
 
@@ -29090,7 +29445,313 @@ dashRoutes.get("/manager", requirePermission("reports.view"), async (c) => {
     }
   });
 });
+dashRoutes.get("/partner", async (c) => {
+  const ctx = c.get("ctx");
+  const admin = getAdminClient();
+  const org = ctx.orgId;
+  const { data: myPartner } = await admin.from("partners").select("id, full_name, status").eq("organization_id", org).in("email", [ctx.email ?? ""]).maybeSingle();
+  const partnerId = myPartner?.id ?? ctx.partnerId ?? null;
+  let umkmQuery = admin.from("umkms").select("id, nama_usaha, relationship_status, next_best_action").eq("organization_id", org).is("deleted_at", null);
+  let srQuery = admin.from("service_requests").select("id, status").eq("organization_id", org).is("deleted_at", null);
+  let comQuery = admin.from("commissions").select("amount, status, type").eq("organization_id", org);
+  let fuQuery = admin.from("follow_ups").select("id, scheduled_at, status").eq("organization_id", org);
+  if (partnerId) {
+    umkmQuery = umkmQuery.eq("owner_partner_id", partnerId);
+    srQuery = srQuery.eq("partner_id", partnerId);
+    comQuery = comQuery.eq("partner_id", partnerId);
+    fuQuery = fuQuery.eq("partner_id", partnerId);
+  }
+  const [umkms, srs, coms, fus] = await Promise.all([
+    umkmQuery,
+    srQuery,
+    comQuery,
+    fuQuery
+  ]);
+  const umkmList = umkms.data ?? [];
+  const srList = srs.data ?? [];
+  const comList = coms.data ?? [];
+  const fuList = fus.data ?? [];
+  const totalCommission = comList.reduce((acc, row) => acc + Number(row.amount ?? 0), 0);
+  const closingCommission = comList.filter((c2) => c2.type === "COMMISSION_CLOSING").reduce((acc, row) => acc + Number(row.amount ?? 0), 0);
+  const feeCommission = comList.filter((c2) => c2.type === "PENDAMPINGAN_FEE").reduce((acc, row) => acc + Number(row.amount ?? 0), 0);
+  const leadCount = umkmList.filter((u) => u.relationship_status === "PROSPECT").length;
+  const assessmentCount = umkmList.filter((u) => u.relationship_status === "ASSESSMENT").length;
+  const processingCount = srList.filter((s) => ["SUBMITTED", "VERIFICATION", "WAITING_DOCUMENT", "ASSIGNED", "IN_PROGRESS", "WAITING_CUSTOMER"].includes(s.status)).length;
+  const completedCount = srList.filter((s) => ["COMPLETED", "CLOSED", "COMMISSION_GENERATED", "COMMISSION_PAID"].includes(s.status)).length;
+  const now = Date.now();
+  const todayEnd = /* @__PURE__ */ new Date();
+  todayEnd.setHours(23, 59, 59, 999);
+  const followupsToday = fuList.filter((f) => {
+    if (!f.scheduled_at || f.status === "DONE" || f.status === "CANCELLED") return false;
+    const t = new Date(f.scheduled_at).getTime();
+    return t <= todayEnd.getTime();
+  }).length;
+  const followupsOverdue = fuList.filter((f) => {
+    if (!f.scheduled_at || f.status === "DONE" || f.status === "CANCELLED") return false;
+    return new Date(f.scheduled_at).getTime() < now;
+  }).length;
+  const nextActions = umkmList.filter((u) => u.next_best_action).slice(0, 5).map((u) => ({
+    umkm_id: u.id,
+    nama_usaha: u.nama_usaha,
+    action: u.next_best_action
+  }));
+  return c.json({
+    data: {
+      partner: {
+        id: partnerId,
+        full_name: myPartner?.full_name ?? ctx.email,
+        status: myPartner?.status ?? "DRAFT"
+      },
+      stats: {
+        umkm_count: umkmList.length,
+        commission_total: totalCommission,
+        commission_closing: closingCommission,
+        commission_fee: feeCommission,
+        followups_today: followupsToday,
+        followups_overdue: followupsOverdue
+      },
+      pipeline: {
+        lead: leadCount,
+        assessment: assessmentCount,
+        processing: processingCount,
+        completed: completedCount
+      },
+      next_best_actions: nextActions
+    }
+  });
+});
 var dashboard_default = dashRoutes;
+
+// src/routes/assignments.ts
+var assignmentRoutes = new Hono2();
+assignmentRoutes.use("*", authMiddleware, requireOrg);
+assignmentRoutes.get("/", async (c) => {
+  const ctx = c.get("ctx");
+  const { status, pendamping_id } = c.req.query();
+  const admin = getAdminClient();
+  let q = admin.from("assignments").select("*, service_requests(*, umkms(nama_usaha, nama_pemilik, whatsapp, kota_kabupaten)), partners(id, full_name, email)").order("assigned_at", { ascending: false });
+  const role = ctx.roleCodes[0];
+  if (role === "pendamping" && ctx.partnerId) {
+    q = q.eq("pendamping_id", ctx.partnerId);
+  } else if (pendamping_id) {
+    q = q.eq("pendamping_id", pendamping_id);
+  }
+  if (status) q = q.eq("status", status);
+  const { data, error } = await q;
+  if (error) return c.json({ error: { code: "ASSIGN_LIST_FAILED", message: "Gagal memuat penugasan: " + error.message } }, 500);
+  return c.json({ data: data ?? [] });
+});
+assignmentRoutes.get("/:id", async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data, error } = await admin.from("assignments").select("*, service_requests(*, umkms(*), service_request_items(*)), partners(id, full_name, email), tasks(*), service_progress(*)").eq("id", id).maybeSingle();
+  if (error || !data) return c.json({ error: { code: "NOT_FOUND", message: "Penugasan tidak ditemukan." } }, 404);
+  return c.json({ data });
+});
+assignmentRoutes.post("/:id/progress", async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const { data: asRow } = await admin.from("assignments").select("*, service_requests(id, umkm_id)").eq("id", id).single();
+  if (!asRow) return c.json({ error: { code: "NOT_FOUND", message: "Penugasan tidak ditemukan." } }, 404);
+  const progressPercent = Number(body.progress_percent ?? 0);
+  const note = body.note ?? null;
+  const milestone = body.milestone ?? null;
+  const { data: prog, error } = await admin.from("service_progress").insert({
+    assignment_id: id,
+    pendamping_id: asRow.pendamping_id,
+    progress_percent: progressPercent,
+    milestone,
+    note
+  }).select("*").single();
+  if (error) return c.json({ error: { code: "PROGRESS_FAILED", message: "Gagal menyimpan progress: " + error.message } }, 500);
+  if (asRow.status === "ASSIGNED") {
+    await admin.from("assignments").update({ status: "IN_PROGRESS", accepted_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", id);
+    await admin.from("service_requests").update({ status: "IN_PROGRESS" }).eq("id", asRow.service_request_id);
+  }
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "pendamping",
+    actor_id: ctx.userId,
+    entity_type: "assignment",
+    entity_id: id,
+    action: "assignment.progress_updated",
+    payload: { progress_percent: progressPercent, milestone, note, umkm_id: asRow.service_requests?.umkm_id }
+  });
+  return c.json({ data: prog }, 201);
+});
+assignmentRoutes.post("/:id/tasks", async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  if (!body.title) return c.json({ error: { code: "VALIDATION_ERROR", message: "Judul tugas wajib diisi." } }, 422);
+  const { data, error } = await admin.from("tasks").insert({
+    assignment_id: id,
+    title: body.title,
+    description: body.description ?? null,
+    due_at: body.due_at ?? null,
+    assigned_to: body.assigned_to ?? null,
+    status: "TODO"
+  }).select("*").single();
+  if (error) return c.json({ error: { code: "TASK_CREATE_FAILED", message: "Gagal membuat tugas: " + error.message } }, 500);
+  return c.json({ data }, 201);
+});
+assignmentRoutes.post("/tasks/:taskId/status", async (c) => {
+  const ctx = c.get("ctx");
+  const taskId = c.req.param("taskId");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const newStatus = body.status ?? "DONE";
+  const { data, error } = await admin.from("tasks").update({ status: newStatus }).eq("id", taskId).select("*").single();
+  if (error) return c.json({ error: { code: "TASK_UPDATE_FAILED", message: "Gagal mengupdate tugas: " + error.message } }, 500);
+  return c.json({ data });
+});
+assignmentRoutes.post("/:id/complete", async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: asRow } = await admin.from("assignments").select("*, service_requests(id, umkm_id)").eq("id", id).single();
+  if (!asRow) return c.json({ error: { code: "NOT_FOUND", message: "Penugasan tidak ditemukan." } }, 404);
+  await admin.from("assignments").update({ status: "COMPLETED", completed_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", id);
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "pendamping",
+    actor_id: ctx.userId,
+    entity_type: "assignment",
+    entity_id: id,
+    action: "assignment.completed",
+    payload: { umkm_id: asRow.service_requests?.umkm_id }
+  });
+  return c.json({ data: { id, status: "COMPLETED" } });
+});
+var assignments_default = assignmentRoutes;
+
+// src/routes/knowledge.ts
+var knowledgeRoutes = new Hono2();
+knowledgeRoutes.use("*", authMiddleware, requireOrg);
+knowledgeRoutes.get("/", async (c) => {
+  const ctx = c.get("ctx");
+  const { category, search } = c.req.query();
+  const admin = getAdminClient();
+  let q = admin.from("knowledge_articles").select("*, services(name)").eq("organization_id", ctx.orgId).eq("is_published", true).order("created_at", { ascending: false });
+  if (category) q = q.eq("category", category);
+  if (search) q = q.ilike("title", `%${search}%`);
+  const { data, error } = await q;
+  if (error) return c.json({ error: { code: "KNOWLEDGE_LIST_FAILED", message: "Gagal memuat artikel: " + error.message } }, 500);
+  return c.json({ data: data ?? [] });
+});
+knowledgeRoutes.post("/", requirePermission("knowledge.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  if (!body.title || !body.category) {
+    return c.json({ error: { code: "VALIDATION_ERROR", message: "Judul dan kategori artikel wajib diisi." } }, 422);
+  }
+  const { data, error } = await admin.from("knowledge_articles").insert({
+    organization_id: ctx.orgId,
+    service_id: body.service_id ?? null,
+    category: body.category,
+    title: body.title,
+    body: body.body ?? "",
+    is_published: body.is_published ?? true,
+    created_by: ctx.userId
+  }).select("*").single();
+  if (error) return c.json({ error: { code: "KNOWLEDGE_CREATE_FAILED", message: "Gagal membuat artikel: " + error.message } }, 500);
+  return c.json({ data }, 201);
+});
+knowledgeRoutes.get("/materials", async (c) => {
+  const ctx = c.get("ctx");
+  const { category } = c.req.query();
+  const admin = getAdminClient();
+  let q = admin.from("marketing_materials").select("*").eq("organization_id", ctx.orgId).eq("is_active", true).order("created_at", { ascending: false });
+  if (category) q = q.eq("category", category);
+  const { data, error } = await q;
+  if (error) return c.json({ error: { code: "MATERIALS_LIST_FAILED", message: "Gagal memuat materi marketing: " + error.message } }, 500);
+  return c.json({ data: data ?? [] });
+});
+knowledgeRoutes.post("/materials", requirePermission("knowledge.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  if (!body.name || !body.type) {
+    return c.json({ error: { code: "VALIDATION_ERROR", message: "Nama dan tipe materi wajib diisi." } }, 422);
+  }
+  const { data, error } = await admin.from("marketing_materials").insert({
+    organization_id: ctx.orgId,
+    name: body.name,
+    type: body.type,
+    file_url: body.file_url ?? null,
+    thumbnail_url: body.thumbnail_url ?? null,
+    category: body.category ?? "Umum",
+    is_active: body.is_active ?? true,
+    created_by: ctx.userId
+  }).select("*").single();
+  if (error) return c.json({ error: { code: "MATERIALS_CREATE_FAILED", message: "Gagal membuat materi: " + error.message } }, 500);
+  return c.json({ data }, 201);
+});
+knowledgeRoutes.get("/templates", async (c) => {
+  const ctx = c.get("ctx");
+  const { purpose } = c.req.query();
+  const admin = getAdminClient();
+  let q = admin.from("communication_templates").select("*").eq("organization_id", ctx.orgId).eq("is_active", true).order("name");
+  if (purpose) q = q.eq("purpose", purpose);
+  const { data, error } = await q;
+  if (error) return c.json({ error: { code: "TEMPLATES_LIST_FAILED", message: "Gagal memuat template: " + error.message } }, 500);
+  return c.json({ data: data ?? [] });
+});
+knowledgeRoutes.post("/templates", requirePermission("templates.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  if (!body.name || !body.purpose || !body.template_text) {
+    return c.json({ error: { code: "VALIDATION_ERROR", message: "Nama, tujuan, dan teks template wajib diisi." } }, 422);
+  }
+  const { data, error } = await admin.from("communication_templates").insert({
+    organization_id: ctx.orgId,
+    name: body.name,
+    purpose: body.purpose,
+    template_text: body.template_text,
+    is_active: body.is_active ?? true,
+    created_by: ctx.userId
+  }).select("*").single();
+  if (error) return c.json({ error: { code: "TEMPLATE_CREATE_FAILED", message: "Gagal membuat template: " + error.message } }, 500);
+  return c.json({ data }, 201);
+});
+var knowledge_default = knowledgeRoutes;
+
+// src/routes/activityLogs.ts
+var activityLogRoutes = new Hono2();
+activityLogRoutes.use("*", authMiddleware, requireOrg);
+activityLogRoutes.get("/", async (c) => {
+  const ctx = c.get("ctx");
+  const { umkm_id, service_request_id, entity_type, entity_id } = c.req.query();
+  const admin = getAdminClient();
+  let q = admin.from("activity_logs").select("*").eq("organization_id", ctx.orgId).order("created_at", { ascending: false }).limit(100);
+  if (entity_type) q = q.eq("entity_type", entity_type);
+  if (entity_id) q = q.eq("entity_id", entity_id);
+  const { data, error } = await q;
+  if (error) return c.json({ error: { code: "LOG_LIST_FAILED", message: "Gagal memuat log aktivitas: " + error.message } }, 500);
+  let filtered = data ?? [];
+  if (umkm_id) {
+    filtered = filtered.filter((row) => {
+      if (row.entity_type === "umkm" && row.entity_id === umkm_id) return true;
+      if (row.payload && (row.payload.umkm_id === umkm_id || row.payload.umkmId === umkm_id)) return true;
+      return false;
+    });
+  }
+  if (service_request_id) {
+    filtered = filtered.filter((row) => {
+      if (row.entity_type === "service_request" && row.entity_id === service_request_id) return true;
+      if (row.payload && row.payload.service_request_id === service_request_id) return true;
+      return false;
+    });
+  }
+  return c.json({ data: filtered });
+});
+var activityLogs_default = activityLogRoutes;
 
 // src/index.ts
 var app = new Hono2();
@@ -29120,6 +29781,9 @@ app.route("/api/notifications", notifications_default);
 app.route("/api/documents", documents_default);
 app.route("/api/reports", reports_default);
 app.route("/api/dashboard", dashboard_default);
+app.route("/api/assignments", assignments_default);
+app.route("/api/knowledge", knowledge_default);
+app.route("/api/activity-logs", activityLogs_default);
 var handler = app.fetch;
 export {
   app,

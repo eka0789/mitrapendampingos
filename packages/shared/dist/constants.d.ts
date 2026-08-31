@@ -9,6 +9,7 @@ export type UmkmRelationship = (typeof UMKM_RELATIONSHIP)[number];
 export declare const SERVICE_STATUS: readonly ["LEAD", "CONTACTED", "ASSESSMENT", "SERVICE_RECOMMENDED", "SERVICE_REQUEST", "SUBMITTED", "VERIFICATION", "WAITING_DOCUMENT", "ASSIGNED", "IN_PROGRESS", "WAITING_CUSTOMER", "COMPLETED", "CLOSED", "COMMISSION_GENERATED", "COMMISSION_PAID"];
 export type ServiceStatus = (typeof SERVICE_STATUS)[number];
 export declare const SERVICE_TRANSITIONS: Record<string, string[]>;
+export declare function canTransitionService(currentStatus: string, nextStatus: string): boolean;
 export declare const ASSIGNMENT_STATUS: readonly ["ASSIGNED", "ACCEPTED", "IN_PROGRESS", "COMPLETED", "REJECTED"];
 export declare const TASK_STATUS: readonly ["TODO", "IN_PROGRESS", "DONE"];
 export declare const FOLLOW_UP_TYPES: readonly ["WHATSAPP", "PHONE", "VISIT", "MEETING", "DOCUMENT_FOLLOWUP", "PAYMENT_FOLLOWUP", "SERVICE_FOLLOWUP"];

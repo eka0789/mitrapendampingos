@@ -93,6 +93,45 @@ export const pksCreateSchema = z.object({
   service_ids: z.array(z.string()).optional(),
 });
 
+// --- PKS Renewal ---
+export const pksRenewalSchema = z.object({
+  new_end_date: z.string().min(1, 'Tanggal berakhir baru wajib diisi'),
+  renewal_note: z.string().optional(),
+});
+
+// --- Document Upload Metadata ---
+export const documentUploadSchema = z.object({
+  document_type_id: z.string().optional(),
+  umkm_id: z.string().optional(),
+  service_request_id: z.string().optional(),
+  pks_id: z.string().optional(),
+  name: z.string().min(1, 'Nama dokumen wajib diisi'),
+  storage_path: z.string().min(1, 'Path dokumen wajib diisi'),
+  mime_type: z.string().optional(),
+  file_size: z.number().optional(),
+});
+
+// --- Assignment & Progress ---
+export const assignmentProgressSchema = z.object({
+  progress_percent: z.number().min(0).max(100),
+  note: z.string().optional(),
+  milestone: z.string().optional(),
+});
+
+export const taskCreateSchema = z.object({
+  title: z.string().min(1, 'Judul tugas wajib diisi'),
+  description: z.string().optional(),
+  due_at: z.string().optional(),
+  assigned_to: z.string().optional(),
+});
+
+// --- Service Request Status Transition ---
+export const serviceStatusTransitionSchema = z.object({
+  new_status: z.string().min(1, 'Status baru wajib diisi'),
+  note: z.string().optional(),
+  override: z.boolean().optional(),
+});
+
 // --- Generic API response ---
 export const okSchema = z.object({ data: z.any(), meta: z.any().optional() });
 export const errSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
@@ -103,3 +142,8 @@ export type RegisterInput = z.infer<typeof registerSchema>;
 export type UmkmCreateInput = z.infer<typeof umkmCreateSchema>;
 export type ServiceRequestInput = z.infer<typeof serviceRequestSchema>;
 export type PksCreateInput = z.infer<typeof pksCreateSchema>;
+export type PksRenewalInput = z.infer<typeof pksRenewalSchema>;
+export type DocumentUploadInput = z.infer<typeof documentUploadSchema>;
+export type AssignmentProgressInput = z.infer<typeof assignmentProgressSchema>;
+export type TaskCreateInput = z.infer<typeof taskCreateSchema>;
+export type ServiceStatusTransitionInput = z.infer<typeof serviceStatusTransitionSchema>;

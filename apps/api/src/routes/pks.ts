@@ -14,7 +14,13 @@ pksRoutes.get('/', async (c) => {
   const ctx = c.get('ctx');
   const { status } = c.req.query();
   const admin = getAdminClient();
-  const { data: all, error } = await admin.from('pkss').select('*').eq('organization_id', ctx.orgId).is('deleted_at', null).order('created_at', { ascending: false });
+  const { data: all, error } = await admin
+    .from('pkss')
+    .select('*, pks_parties(id, name, party_role, party_type, is_primary), pks_scope(area), pks_services(service_id, is_covered, services(name))')
+    .eq('organization_id', ctx.orgId)
+    .is('deleted_at', null)
+    .order('created_at', { ascending: false });
+
   if (error) return c.json({ error: { code: 'PKS_LIST_FAILED', message: 'Gagal memuat PKS: ' + error.message } }, 500);
 
   // Compute expiry buckets on the fly
@@ -37,6 +43,22 @@ pksRoutes.get('/', async (c) => {
     data: filtered,
     meta: { active: activeCount, expiring_soon: expiring30, expired: expiredCount, total: list.length },
   });
+});
+
+// Get PKS detail with parties, scope, services, and renewals
+pksRoutes.get('/:id', async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const admin = getAdminClient();
+  const { data: pks, error } = await admin
+    .from('pkss')
+    .select('*, pks_parties(*), pks_scope(*), pks_services(*, services(id, name, price)), pks_renewals(*)')
+    .eq('id', id)
+    .eq('organization_id', ctx.orgId)
+    .maybeSingle();
+
+  if (error || !pks) return c.json({ error: { code: 'NOT_FOUND', message: 'PKS tidak ditemukan.' } }, 404);
+  return c.json({ data: pks });
 });
 
 // Create PKS (draft)
@@ -69,6 +91,17 @@ pksRoutes.post('/', zValidator('json', pksCreateSchema), async (c) => {
     if (service_ids?.length) {
       for (const sid of service_ids) await admin.from('pks_services').insert({ pks_id: data.id, service_id: sid, is_covered: true });
     }
+
+    // Activity Log
+    await admin.from('activity_logs').insert({
+      organization_id: ctx.orgId,
+      actor_type: 'user',
+      actor_id: ctx.userId,
+      entity_type: 'pks',
+      entity_id: data.id,
+      action: 'pks.created',
+      payload: { pks_number: pksNumber, title, relationship_type },
+    });
   }
   return c.json({ data }, 201);
 });
@@ -78,8 +111,72 @@ pksRoutes.post('/:id/activate', async (c) => {
   const ctx = c.get('ctx');
   const id = c.req.param('id');
   const admin = getAdminClient();
-  await admin.from('pkss').update({ status: 'ACTIVE', signed_date: new Date().toISOString().slice(0, 10), decided_at: new Date().toISOString() }).eq('id', id);
+  const { data: pks } = await admin.from('pkss').select('pks_number, title').eq('id', id).eq('organization_id', ctx.orgId).single();
+  if (!pks) return c.json({ error: { code: 'NOT_FOUND', message: 'PKS tidak ditemukan.' } }, 404);
+
+  await admin.from('pkss').update({
+    status: 'ACTIVE',
+    signed_date: new Date().toISOString().slice(0, 10),
+    decided_at: new Date().toISOString(),
+  }).eq('id', id);
+
+  // Activity log
+  await admin.from('activity_logs').insert({
+    organization_id: ctx.orgId,
+    actor_type: 'user',
+    actor_id: ctx.userId,
+    entity_type: 'pks',
+    entity_id: id,
+    action: 'pks.activated',
+    payload: { pks_number: pks.pks_number, title: pks.title },
+  });
+
   return c.json({ data: { id, status: 'ACTIVE' } });
+});
+
+// Section 14: PKS Renewal
+pksRoutes.post('/:id/renew', async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+
+  const { data: pks } = await admin.from('pkss').select('*').eq('id', id).eq('organization_id', ctx.orgId).single();
+  if (!pks) return c.json({ error: { code: 'NOT_FOUND', message: 'PKS tidak ditemukan.' } }, 404);
+
+  const previousEnd = pks.end_date ?? pks.expiry_date;
+  const newEndDate = body.new_end_date;
+  if (!newEndDate) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Tanggal berakhir baru wajib diisi.' } }, 422);
+
+  // Record renewal history
+  await admin.from('pks_renewals').insert({
+    pks_id: id,
+    previous_end_date: previousEnd,
+    new_start_date: previousEnd ?? new Date().toISOString().slice(0, 10),
+    new_end_date: newEndDate,
+    renewed_by: ctx.userId,
+    renewal_note: body.renewal_note ?? null,
+  });
+
+  // Update PKS expiry & status to ACTIVE
+  await admin.from('pkss').update({
+    end_date: newEndDate,
+    expiry_date: newEndDate,
+    status: 'ACTIVE',
+  }).eq('id', id);
+
+  // Activity log
+  await admin.from('activity_logs').insert({
+    organization_id: ctx.orgId,
+    actor_type: 'user',
+    actor_id: ctx.userId,
+    entity_type: 'pks',
+    entity_id: id,
+    action: 'pks.renewed',
+    payload: { previous_end_date: previousEnd, new_end_date: newEndDate, note: body.renewal_note },
+  });
+
+  return c.json({ data: { id, status: 'ACTIVE', expiry_date: newEndDate } });
 });
 
 export default pksRoutes;

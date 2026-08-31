@@ -45,20 +45,28 @@ var SERVICE_STATUS = [
   "COMMISSION_PAID"
 ];
 var SERVICE_TRANSITIONS = {
-  LEAD: ["CONTACTED"],
+  LEAD: ["CONTACTED", "LOST"],
   CONTACTED: ["ASSESSMENT", "LOST"],
-  ASSESSMENT: ["SERVICE_RECOMMENDED", "CONTACTED"],
-  SERVICE_RECOMMENDED: ["SERVICE_REQUEST"],
-  SERVICE_REQUEST: ["VERIFICATION"],
-  VERIFICATION: ["WAITING_DOCUMENT", "SERVICE_REQUEST"],
-  WAITING_DOCUMENT: ["ASSIGNED"],
-  ASSIGNED: ["IN_PROGRESS"],
-  IN_PROGRESS: ["WAITING_CUSTOMER", "COMPLETED"],
+  ASSESSMENT: ["SERVICE_RECOMMENDED", "CONTACTED", "LOST"],
+  SERVICE_RECOMMENDED: ["SERVICE_REQUEST", "SUBMITTED"],
+  SERVICE_REQUEST: ["SUBMITTED", "VERIFICATION"],
+  SUBMITTED: ["VERIFICATION", "WAITING_DOCUMENT", "CANCELLED"],
+  VERIFICATION: ["ASSIGNED", "WAITING_DOCUMENT", "IN_PROGRESS", "CANCELLED"],
+  WAITING_DOCUMENT: ["VERIFICATION", "ASSIGNED", "IN_PROGRESS"],
+  ASSIGNED: ["IN_PROGRESS", "WAITING_CUSTOMER", "COMPLETED"],
+  IN_PROGRESS: ["WAITING_CUSTOMER", "WAITING_DOCUMENT", "COMPLETED"],
   WAITING_CUSTOMER: ["IN_PROGRESS", "COMPLETED"],
-  COMPLETED: ["CLOSED"],
+  COMPLETED: ["CLOSED", "COMMISSION_GENERATED"],
   CLOSED: ["COMMISSION_GENERATED"],
-  COMMISSION_GENERATED: ["COMMISSION_PAID"]
+  COMMISSION_GENERATED: ["COMMISSION_PAID"],
+  COMMISSION_PAID: []
 };
+function canTransitionService(currentStatus, nextStatus) {
+  if (currentStatus === nextStatus) return true;
+  const allowed = SERVICE_TRANSITIONS[currentStatus];
+  if (!allowed) return false;
+  return allowed.includes(nextStatus);
+}
 var ASSIGNMENT_STATUS = ["ASSIGNED", "ACCEPTED", "IN_PROGRESS", "COMPLETED", "REJECTED"];
 var TASK_STATUS = ["TODO", "IN_PROGRESS", "DONE"];
 var FOLLOW_UP_TYPES = [
@@ -154,6 +162,36 @@ var pksCreateSchema = z.object({
   area: z.string().optional(),
   service_ids: z.array(z.string()).optional()
 });
+var pksRenewalSchema = z.object({
+  new_end_date: z.string().min(1, "Tanggal berakhir baru wajib diisi"),
+  renewal_note: z.string().optional()
+});
+var documentUploadSchema = z.object({
+  document_type_id: z.string().optional(),
+  umkm_id: z.string().optional(),
+  service_request_id: z.string().optional(),
+  pks_id: z.string().optional(),
+  name: z.string().min(1, "Nama dokumen wajib diisi"),
+  storage_path: z.string().min(1, "Path dokumen wajib diisi"),
+  mime_type: z.string().optional(),
+  file_size: z.number().optional()
+});
+var assignmentProgressSchema = z.object({
+  progress_percent: z.number().min(0).max(100),
+  note: z.string().optional(),
+  milestone: z.string().optional()
+});
+var taskCreateSchema = z.object({
+  title: z.string().min(1, "Judul tugas wajib diisi"),
+  description: z.string().optional(),
+  due_at: z.string().optional(),
+  assigned_to: z.string().optional()
+});
+var serviceStatusTransitionSchema = z.object({
+  new_status: z.string().min(1, "Status baru wajib diisi"),
+  note: z.string().optional(),
+  override: z.boolean().optional()
+});
 var okSchema = z.object({ data: z.any(), meta: z.any().optional() });
 var errSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
 
@@ -204,7 +242,10 @@ export {
   SERVICE_TRANSITIONS,
   TASK_STATUS,
   UMKM_RELATIONSHIP,
+  assignmentProgressSchema,
   buildIdempotencyKey,
+  canTransitionService,
+  documentUploadSchema,
   errSchema,
   followUpSchema,
   loginSchema,
@@ -215,8 +256,11 @@ export {
   partnerProfileSchema,
   pickActiveRule,
   pksCreateSchema,
+  pksRenewalSchema,
   registerSchema,
   serviceRequestSchema,
+  serviceStatusTransitionSchema,
+  taskCreateSchema,
   umkmCreateSchema
 };
 //# sourceMappingURL=index.js.map

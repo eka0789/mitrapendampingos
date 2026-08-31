@@ -50,8 +50,9 @@ export async function findActiveRule(
 /**
  * Generate commissions for a completed service request (per item/service).
  * Idempotent: key = service_request_id + type + service_id.
- * Creates a COMMISSION_CLOSING record (and optionally PENDAMPINGAN_FEE when
- * a pendamping assignment exists and a rule has a fee).
+ * Creates a COMMISSION_CLOSING record for the partner who brought the UMKM,
+ * and a PENDAMPINGAN_FEE record for the assigned technical pendamping if applicable.
+ * Section 31 & 32: Separation of Closing Commission & Technical Assistance Fee.
  */
 export async function generateCommissionForCompletion(
   admin: SupabaseClient,
@@ -60,9 +61,23 @@ export async function generateCommissionForCompletion(
   partnerId: string,
   umkmId: string,
   serviceIds: string[],
-): Promise<{ created: number; skipped: number }> {
+  pendampingId?: string | null,
+): Promise<{ created: number; skipped: number; closing: number; fee: number }> {
   let created = 0;
   let skipped = 0;
+  let closingCreated = 0;
+  let feeCreated = 0;
+
+  // Resolve assigned pendamping if not directly provided
+  let effectivePendampingId = pendampingId;
+  if (!effectivePendampingId) {
+    const { data: asRow } = await admin
+      .from('assignments')
+      .select('pendamping_id')
+      .eq('service_request_id', serviceRequestId)
+      .maybeSingle();
+    effectivePendampingId = asRow?.pendamping_id ?? null;
+  }
 
   for (const serviceId of serviceIds) {
     const rule = await findActiveRule(admin, orgId, serviceId);
@@ -71,46 +86,109 @@ export async function generateCommissionForCompletion(
       continue;
     }
 
-    const key = `${serviceRequestId}:${COMMISSION_TYPES[0]}:${serviceId}`;
-    const { data: existing } = await admin.from('commissions').select('id').eq('idempotency_key', key).maybeSingle();
-    if (existing) {
+    // 1. COMMISSION_CLOSING for the owner/referring partner
+    const closingKey = `${serviceRequestId}:${COMMISSION_TYPES[0]}:${serviceId}`;
+    const { data: existingClosing } = await admin
+      .from('commissions')
+      .select('id')
+      .eq('idempotency_key', closingKey)
+      .maybeSingle();
+
+    if (!existingClosing) {
+      const closingAmount = Number(rule.commission_closing);
+      const { data: comRow, error } = await admin
+        .from('commissions')
+        .insert({
+          organization_id: orgId,
+          partner_id: partnerId,
+          umkm_id: umkmId,
+          service_request_id: serviceRequestId,
+          service_id: serviceId,
+          commission_rule_id: rule.id,
+          type: 'COMMISSION_CLOSING',
+          status: 'QUALIFIED',
+          amount: closingAmount,
+          base_price_snapshot: rule.price,
+          commission_closing_snapshot: rule.commission_closing,
+          commission_pendamping_fee_snapshot: rule.commission_pendamping_fee ?? null,
+          rule_effective_date: rule.effective_date ?? null,
+          qualified_at: new Date().toISOString(),
+          idempotency_key: closingKey,
+        })
+        .select('id')
+        .single();
+
+      if (error) throw new Error('Gagal membuat komisi closing: ' + error.message);
+      created += 1;
+      closingCreated += 1;
+
+      // partner earnings mirror
+      await admin.from('partner_earnings').insert({
+        organization_id: orgId,
+        partner_id: partnerId,
+        commission_id: comRow?.id ?? null,
+        umkm_id: umkmId,
+        service_request_id: serviceRequestId,
+        type: 'COMMISSION_CLOSING',
+        amount: closingAmount,
+        status: 'QUALIFIED',
+        occurred_at: new Date().toISOString(),
+      });
+    } else {
       skipped += 1;
-      continue;
     }
 
-    const amount = Number(rule.commission_closing);
-    const { error } = await admin.from('commissions').insert({
-      organization_id: orgId,
-      partner_id: partnerId,
-      umkm_id: umkmId,
-      service_request_id: serviceRequestId,
-      service_id: serviceId,
-      commission_rule_id: rule.id,
-      type: 'COMMISSION_CLOSING',
-      status: 'QUALIFIED',
-      amount,
-      base_price_snapshot: rule.price,
-      commission_closing_snapshot: rule.commission_closing,
-      commission_pendamping_fee_snapshot: rule.commission_pendamping_fee ?? null,
-      rule_effective_date: rule.effective_date ?? null,
-      qualified_at: new Date().toISOString(),
-      idempotency_key: key,
-    });
-    if (error) throw new Error('Gagal membuat komisi: ' + error.message);
-    created += 1;
+    // 2. PENDAMPINGAN_FEE for the assigned pendamping (if rule specifies a fee and pendamping exists)
+    if (effectivePendampingId && rule.commission_pendamping_fee && Number(rule.commission_pendamping_fee) > 0) {
+      const feeKey = `${serviceRequestId}:${COMMISSION_TYPES[1]}:${serviceId}`;
+      const { data: existingFee } = await admin
+        .from('commissions')
+        .select('id')
+        .eq('idempotency_key', feeKey)
+        .maybeSingle();
 
-    // partner earnings mirror
-    await admin.from('partner_earnings').insert({
-      organization_id: orgId,
-      partner_id: partnerId,
-      umkm_id: umkmId,
-      service_request_id: serviceRequestId,
-      type: 'COMMISSION_CLOSING',
-      amount,
-      status: 'QUALIFIED',
-      occurred_at: new Date().toISOString(),
-    });
+      if (!existingFee) {
+        const feeAmount = Number(rule.commission_pendamping_fee);
+        const { data: feeComRow, error: feeErr } = await admin
+          .from('commissions')
+          .insert({
+            organization_id: orgId,
+            partner_id: effectivePendampingId,
+            umkm_id: umkmId,
+            service_request_id: serviceRequestId,
+            service_id: serviceId,
+            commission_rule_id: rule.id,
+            type: 'PENDAMPINGAN_FEE',
+            status: 'QUALIFIED',
+            amount: feeAmount,
+            base_price_snapshot: rule.price,
+            commission_closing_snapshot: rule.commission_closing,
+            commission_pendamping_fee_snapshot: rule.commission_pendamping_fee,
+            rule_effective_date: rule.effective_date ?? null,
+            qualified_at: new Date().toISOString(),
+            idempotency_key: feeKey,
+          })
+          .select('id')
+          .single();
+
+        if (feeErr) throw new Error('Gagal membuat fee pendampingan: ' + feeErr.message);
+        created += 1;
+        feeCreated += 1;
+
+        await admin.from('partner_earnings').insert({
+          organization_id: orgId,
+          partner_id: effectivePendampingId,
+          commission_id: feeComRow?.id ?? null,
+          umkm_id: umkmId,
+          service_request_id: serviceRequestId,
+          type: 'PENDAMPINGAN_FEE',
+          amount: feeAmount,
+          status: 'QUALIFIED',
+          occurred_at: new Date().toISOString(),
+        });
+      }
+    }
   }
 
-  return { created, skipped };
+  return { created, skipped, closing: closingCreated, fee: feeCreated };
 }
