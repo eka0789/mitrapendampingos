@@ -13,7 +13,7 @@ async function getSessionToken(): Promise<string | null> {
 export async function apiFetch<T = any>(
   path: string,
   options: { method?: string; body?: unknown } = {},
-): Promise<{ data?: T; error?: { code: string; message: string } }> {
+): Promise<{ data?: T; error?: { code: string; message: string }; meta?: any }> {
   const token = await getSessionToken();
   const res = await fetch(`${API_BASE}${path}`, {
     method: options.method ?? 'GET',

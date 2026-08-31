@@ -35,7 +35,7 @@ export default function PksPage() {
     const url = filterStatus ? `/pks?status=${filterStatus}` : '/pks';
     const res = await apiFetch<Pks[]>(url).catch(() => ({ data: [], meta: { active: 0, expiring_soon: 0, expired: 0, total: 0 } }));
     setPksList(res.data ?? []);
-    if (res.meta) setMeta(res.meta);
+    if ((res as any)?.meta) setMeta((res as any).meta);
     setLoading(false);
   }
 
