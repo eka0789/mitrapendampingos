@@ -29106,6 +29106,7 @@ app.use(
 app.onError(errorHandler2);
 app.notFound(notFound);
 app.get("/health", (c) => c.json({ status: "ok", service: "mitraos" }));
+app.get("/api/health", (c) => c.json({ status: "ok", service: "mitraos" }));
 app.route("/api/auth", auth_default);
 app.route("/api/organizations", organizations_default);
 app.route("/api/partners", partners_default);

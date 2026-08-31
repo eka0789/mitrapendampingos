@@ -32,6 +32,7 @@ app.onError(errorHandler);
 app.notFound(notFound);
 
 app.get('/health', (c) => c.json({ status: 'ok', service: 'mitraos' }));
+app.get('/api/health', (c) => c.json({ status: 'ok', service: 'mitraos' }));
 
 app.route('/api/auth', authRoutes);
 app.route('/api/organizations', orgRoutes);
