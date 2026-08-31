@@ -37,6 +37,15 @@ app.notFound(notFound);
 app.get('/health', (c) => c.json({ status: 'ok', service: 'mitraos' }));
 app.get('/api/health', (c) => c.json({ status: 'ok', service: 'mitraos' }));
 
+// Service root — so opening the deployed base URL doesn't 404.
+app.get('/', (c) =>
+  c.json({
+    service: 'mitraos',
+    status: 'ok',
+    endpoints: ['/api/health', '/api/auth', '/api/organizations', '/api/partners', '/api/umkms', '/api/services', '/api/service-requests', '/api/commissions', '/api/pks', '/api/follow-ups', '/api/notifications', '/api/documents', '/api/reports', '/api/dashboard', '/api/assignments', '/api/knowledge', '/api/activity-logs'],
+  }),
+);
+
 app.route('/api/auth', authRoutes);
 app.route('/api/organizations', orgRoutes);
 app.route('/api/partners', partnerRoutes);
