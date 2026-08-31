@@ -4,20 +4,21 @@ import { createClient } from './supabase-client';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? '/api';
 
-function getSupabase() {
+function getSupabase(): { client: ReturnType<typeof createClient> | null; reason: string | null } {
   try {
-    return createClient();
-  } catch (err) {
-    console.warn('Supabase client initialization warning:', err);
-    return null;
+    return { client: createClient(), reason: null };
+  } catch (err: any) {
+    const reason = err?.message || String(err);
+    console.warn('Supabase client initialization warning:', reason);
+    return { client: null, reason };
   }
 }
 
 async function getSessionToken(): Promise<string | null> {
   try {
-    const supabase = getSupabase();
-    if (!supabase) return null;
-    const { data } = await supabase.auth.getSession();
+    const { client } = getSupabase();
+    if (!client) return null;
+    const { data } = await client.auth.getSession();
     return data.session?.access_token ?? null;
   } catch {
     return null;
@@ -46,28 +47,28 @@ export async function apiFetch<T = any>(
 }
 
 export async function signIn(email: string, password: string) {
-  const supabase = getSupabase();
-  if (!supabase) return { error: { message: 'Konfigurasi Supabase belum diset.' }, data: { user: null, session: null } };
-  return supabase.auth.signInWithPassword({ email, password });
+  const { client, reason } = getSupabase();
+  if (!client) return { error: { message: `Supabase belum dikonfigurasi: ${reason ?? 'env tidak terbaca'}` }, data: { user: null, session: null } };
+  return client.auth.signInWithPassword({ email, password });
 }
 
 export async function signUp(email: string, password: string, fullName: string) {
-  const supabase = getSupabase();
-  if (!supabase) return { error: { message: 'Konfigurasi Supabase belum diset.' }, data: { user: null, session: null } };
-  return supabase.auth.signUp({ email, password, options: { data: { full_name: fullName } } });
+  const { client, reason } = getSupabase();
+  if (!client) return { error: { message: `Supabase belum dikonfigurasi: ${reason ?? 'env tidak terbaca'}` }, data: { user: null, session: null } };
+  return client.auth.signUp({ email, password, options: { data: { full_name: fullName } } });
 }
 
 export async function signOut() {
-  const supabase = getSupabase();
-  if (!supabase) return;
-  return supabase.auth.signOut();
+  const { client } = getSupabase();
+  if (!client) return;
+  return client.auth.signOut();
 }
 
 export async function getUser(): Promise<User | null> {
   try {
-    const supabase = getSupabase();
-    if (!supabase) return null;
-    const { data, error } = await supabase.auth.getUser();
+    const { client } = getSupabase();
+    if (!client) return null;
+    const { data, error } = await client.auth.getUser();
     if (error || !data?.user) return null;
     return data.user;
   } catch {
