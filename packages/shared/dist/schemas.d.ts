@@ -1,0 +1,222 @@
+import { z } from 'zod';
+export declare const loginSchema: z.ZodObject<{
+    email: z.ZodString;
+    password: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    email: string;
+    password: string;
+}, {
+    email: string;
+    password: string;
+}>;
+export declare const registerSchema: z.ZodObject<{
+    email: z.ZodString;
+    password: z.ZodString;
+} & {
+    full_name: z.ZodString;
+    phone: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    email: string;
+    password: string;
+    full_name: string;
+    phone?: string | undefined;
+}, {
+    email: string;
+    password: string;
+    full_name: string;
+    phone?: string | undefined;
+}>;
+export declare const organizationCreateSchema: z.ZodObject<{
+    name: z.ZodString;
+    slug: z.ZodString;
+    primary_color: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    name: string;
+    slug: string;
+    primary_color?: string | undefined;
+}, {
+    name: string;
+    slug: string;
+    primary_color?: string | undefined;
+}>;
+export declare const partnerProfileSchema: z.ZodObject<{
+    full_name: z.ZodOptional<z.ZodString>;
+    whatsapp: z.ZodOptional<z.ZodString>;
+    email: z.ZodUnion<[z.ZodOptional<z.ZodString>, z.ZodLiteral<"">]>;
+    city: z.ZodOptional<z.ZodString>;
+    regency: z.ZodOptional<z.ZodString>;
+    district: z.ZodOptional<z.ZodString>;
+    address: z.ZodOptional<z.ZodString>;
+    org_name: z.ZodOptional<z.ZodString>;
+    org_type: z.ZodOptional<z.ZodString>;
+    pic: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    whatsapp?: string | undefined;
+    email?: string | undefined;
+    full_name?: string | undefined;
+    city?: string | undefined;
+    regency?: string | undefined;
+    district?: string | undefined;
+    address?: string | undefined;
+    org_name?: string | undefined;
+    org_type?: string | undefined;
+    pic?: string | undefined;
+}, {
+    whatsapp?: string | undefined;
+    email?: string | undefined;
+    full_name?: string | undefined;
+    city?: string | undefined;
+    regency?: string | undefined;
+    district?: string | undefined;
+    address?: string | undefined;
+    org_name?: string | undefined;
+    org_type?: string | undefined;
+    pic?: string | undefined;
+}>;
+export declare const partnerPartnershipSchema: z.ZodObject<{
+    partner_type: z.ZodOptional<z.ZodEnum<["INDIVIDUAL_PARTNER", "AGENT", "REFERRAL_PARTNER", "FIELD_PARTNER", "BUSINESS_PARTNER", "COMMUNITY", "INSTITUTION", "CORPORATE", "OTHER"]>>;
+    area_kerja: z.ZodOptional<z.ZodString>;
+    sumber_jaringan: z.ZodOptional<z.ZodString>;
+    pengalaman: z.ZodOptional<z.ZodString>;
+    jumlah_jaringan_umkm: z.ZodOptional<z.ZodNumber>;
+    jenis_umkm: z.ZodOptional<z.ZodArray<z.ZodString, "many">>;
+}, "strip", z.ZodTypeAny, {
+    partner_type?: "INDIVIDUAL_PARTNER" | "AGENT" | "REFERRAL_PARTNER" | "FIELD_PARTNER" | "BUSINESS_PARTNER" | "COMMUNITY" | "INSTITUTION" | "CORPORATE" | "OTHER" | undefined;
+    area_kerja?: string | undefined;
+    sumber_jaringan?: string | undefined;
+    pengalaman?: string | undefined;
+    jumlah_jaringan_umkm?: number | undefined;
+    jenis_umkm?: string[] | undefined;
+}, {
+    partner_type?: "INDIVIDUAL_PARTNER" | "AGENT" | "REFERRAL_PARTNER" | "FIELD_PARTNER" | "BUSINESS_PARTNER" | "COMMUNITY" | "INSTITUTION" | "CORPORATE" | "OTHER" | undefined;
+    area_kerja?: string | undefined;
+    sumber_jaringan?: string | undefined;
+    pengalaman?: string | undefined;
+    jumlah_jaringan_umkm?: number | undefined;
+    jenis_umkm?: string[] | undefined;
+}>;
+export declare const umkmCreateSchema: z.ZodObject<{
+    nama_usaha: z.ZodString;
+    nama_pemilik: z.ZodOptional<z.ZodString>;
+    whatsapp: z.ZodOptional<z.ZodString>;
+    email: z.ZodUnion<[z.ZodOptional<z.ZodString>, z.ZodLiteral<"">]>;
+    kota_kabupaten: z.ZodOptional<z.ZodString>;
+    kecamatan: z.ZodOptional<z.ZodString>;
+    jenis_usaha: z.ZodOptional<z.ZodString>;
+    nib: z.ZodOptional<z.ZodString>;
+    owner_partner_id: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    nama_usaha: string;
+    whatsapp?: string | undefined;
+    email?: string | undefined;
+    nib?: string | undefined;
+    nama_pemilik?: string | undefined;
+    kota_kabupaten?: string | undefined;
+    kecamatan?: string | undefined;
+    jenis_usaha?: string | undefined;
+    owner_partner_id?: string | undefined;
+}, {
+    nama_usaha: string;
+    whatsapp?: string | undefined;
+    email?: string | undefined;
+    nib?: string | undefined;
+    nama_pemilik?: string | undefined;
+    kota_kabupaten?: string | undefined;
+    kecamatan?: string | undefined;
+    jenis_usaha?: string | undefined;
+    owner_partner_id?: string | undefined;
+}>;
+export declare const serviceRequestSchema: z.ZodObject<{
+    umkm_id: z.ZodString;
+    service_ids: z.ZodArray<z.ZodString, "many">;
+    note: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    umkm_id: string;
+    service_ids: string[];
+    note?: string | undefined;
+}, {
+    umkm_id: string;
+    service_ids: string[];
+    note?: string | undefined;
+}>;
+export declare const followUpSchema: z.ZodObject<{
+    umkm_id: z.ZodString;
+    type: z.ZodEnum<["WHATSAPP", "PHONE", "VISIT", "MEETING", "DOCUMENT_FOLLOWUP", "PAYMENT_FOLLOWUP", "SERVICE_FOLLOWUP"]>;
+    note: z.ZodOptional<z.ZodString>;
+    scheduled_at: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    type: "WHATSAPP" | "PHONE" | "VISIT" | "MEETING" | "DOCUMENT_FOLLOWUP" | "PAYMENT_FOLLOWUP" | "SERVICE_FOLLOWUP";
+    umkm_id: string;
+    note?: string | undefined;
+    scheduled_at?: string | undefined;
+}, {
+    type: "WHATSAPP" | "PHONE" | "VISIT" | "MEETING" | "DOCUMENT_FOLLOWUP" | "PAYMENT_FOLLOWUP" | "SERVICE_FOLLOWUP";
+    umkm_id: string;
+    note?: string | undefined;
+    scheduled_at?: string | undefined;
+}>;
+export declare const pksCreateSchema: z.ZodObject<{
+    title: z.ZodString;
+    relationship_type: z.ZodEnum<["INDIVIDUAL_PARTNER", "BUSINESS_PARTNER", "INSTITUTION", "CORPORATE", "COMMUNITY", "OTHER"]>;
+    start_date: z.ZodOptional<z.ZodString>;
+    end_date: z.ZodOptional<z.ZodString>;
+    party_name: z.ZodOptional<z.ZodString>;
+    party_type: z.ZodOptional<z.ZodString>;
+    area: z.ZodOptional<z.ZodString>;
+    service_ids: z.ZodOptional<z.ZodArray<z.ZodString, "many">>;
+}, "strip", z.ZodTypeAny, {
+    title: string;
+    relationship_type: "INDIVIDUAL_PARTNER" | "BUSINESS_PARTNER" | "COMMUNITY" | "INSTITUTION" | "CORPORATE" | "OTHER";
+    service_ids?: string[] | undefined;
+    start_date?: string | undefined;
+    end_date?: string | undefined;
+    party_name?: string | undefined;
+    party_type?: string | undefined;
+    area?: string | undefined;
+}, {
+    title: string;
+    relationship_type: "INDIVIDUAL_PARTNER" | "BUSINESS_PARTNER" | "COMMUNITY" | "INSTITUTION" | "CORPORATE" | "OTHER";
+    service_ids?: string[] | undefined;
+    start_date?: string | undefined;
+    end_date?: string | undefined;
+    party_name?: string | undefined;
+    party_type?: string | undefined;
+    area?: string | undefined;
+}>;
+export declare const okSchema: z.ZodObject<{
+    data: z.ZodAny;
+    meta: z.ZodOptional<z.ZodAny>;
+}, "strip", z.ZodTypeAny, {
+    data?: any;
+    meta?: any;
+}, {
+    data?: any;
+    meta?: any;
+}>;
+export declare const errSchema: z.ZodObject<{
+    error: z.ZodObject<{
+        code: z.ZodString;
+        message: z.ZodString;
+    }, "strip", z.ZodTypeAny, {
+        code: string;
+        message: string;
+    }, {
+        code: string;
+        message: string;
+    }>;
+}, "strip", z.ZodTypeAny, {
+    error: {
+        code: string;
+        message: string;
+    };
+}, {
+    error: {
+        code: string;
+        message: string;
+    };
+}>;
+export type LoginInput = z.infer<typeof loginSchema>;
+export type RegisterInput = z.infer<typeof registerSchema>;
+export type UmkmCreateInput = z.infer<typeof umkmCreateSchema>;
+export type ServiceRequestInput = z.infer<typeof serviceRequestSchema>;
+export type PksCreateInput = z.infer<typeof pksCreateSchema>;

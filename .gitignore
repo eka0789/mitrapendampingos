@@ -15,3 +15,9 @@ supabase/.temp/
 .agent/
 .agents/
 .zcode/
+
+.vercel
+.env*
+
+# Keep built shared package (needed for Vercel resolution)
+!packages/shared/dist/
