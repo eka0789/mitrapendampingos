@@ -21,3 +21,6 @@ supabase/.temp/
 
 # Keep built shared package (needed for Vercel resolution)
 !packages/shared/dist/
+
+# Keep built API bundle (Vercel function imports ../dist/index.js)
+!apps/api/dist/
