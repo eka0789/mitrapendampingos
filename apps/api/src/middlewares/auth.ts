@@ -21,6 +21,30 @@ async function ensureUser(email: string, fullName?: string) {
   return existing.id;
 }
 
+// Auto-join: a newly registered user gets a partner membership in the primary org,
+// so onboarding (partner profile -> docs -> admin approval) works right after first login.
+async function ensureMembership(userId: string) {
+  const admin = getAdminClient();
+  const { data: existing } = await admin.from('organization_users').select('id').eq('user_id', userId).limit(1);
+  if (existing && existing.length > 0) return;
+
+  const { data: orgs } = await admin.from('organizations').select('id').in('slug', ['mahadewa-widya-sentosa']).limit(1);
+  let orgId = orgs?.[0]?.id;
+  if (!orgId) {
+    const { data: first } = await admin.from('organizations').select('id').order('created_at', { ascending: true }).limit(1);
+    orgId = first?.[0]?.id;
+  }
+  const { data: role } = await admin.from('roles').select('id').eq('code', 'partner').maybeSingle();
+  if (!orgId || !role) return;
+
+  await admin.from('organization_users').insert({
+    organization_id: orgId,
+    user_id: userId,
+    role_id: role.id,
+    status: 'ACTIVE',
+  });
+}
+
 export async function authMiddleware(c: Context<AppEnv>, next: Next) {
   assertConfig();
   const header = c.req.header('authorization') ?? '';
@@ -35,14 +59,16 @@ export async function authMiddleware(c: Context<AppEnv>, next: Next) {
     return c.json({ error: { code: 'INVALID_TOKEN', message: 'Token tidak valid. Silakan masuk kembali.' } }, 401);
   }
 
+  const userId = (await ensureUser(user.email ?? '')) ?? user.id;
+  await ensureMembership(userId);
+
   // Determine default organization via the user's first membership.
   const { data: memberships } = await getAdminClient()
     .from('organization_users')
     .select('organization_id, is_platform_admin, roles(code)')
-    .eq('user_id', user.id)
+    .eq('user_id', userId)
     .eq('status', 'ACTIVE');
 
-  const userId = await ensureUser(user.email ?? '');
   const membership = Array.isArray(memberships) && memberships.length > 0 ? memberships[0] : null;
   const roleCode = (membership?.roles as any)?.code ?? '';
   const orgId = membership?.organization_id ?? '';
