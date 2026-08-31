@@ -10,3 +10,8 @@ dist/
 coverage/
 .vercel/
 supabase/.temp/
+
+# Local tooling (skills, agent runtime) — not part of the app
+.agent/
+.agents/
+.zcode/
