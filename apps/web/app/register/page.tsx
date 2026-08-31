@@ -1,9 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { signUp } from '@/lib/api';
+import { signUp, getUser } from '@/lib/api';
 import { UserPlus, ShieldCheck } from 'lucide-react';
 
 export default function RegisterPage() {
@@ -14,6 +14,12 @@ export default function RegisterPage() {
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    getUser().then((u) => {
+      if (u) router.replace('/');
+    });
+  }, [router]);
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();

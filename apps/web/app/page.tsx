@@ -62,26 +62,46 @@ export default function Dashboard() {
   const pathname = usePathname();
   const [user, setUser] = useState<string | null>(null);
   const [dash, setDash] = useState<PartnerDashboardData | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
 
   useEffect(() => {
     getUser().then((u) => {
-      if (!u) router.replace('/login');
-      else setUser(u.email ?? '');
+      if (!u) {
+        router.replace('/login');
+      } else {
+        setUser(u.email ?? '');
+        load();
+      }
+    }).catch(() => {
+      router.replace('/login');
     });
   }, [router]);
 
   async function load() {
-    const res = await apiFetch<PartnerDashboardData>('/dashboard/partner').catch(() => ({ data: null }));
-    if (res.data) setDash(res.data);
+    try {
+      const res = await apiFetch<PartnerDashboardData>('/dashboard/partner');
+      if (res.data) setDash(res.data);
+    } catch {
+      // ignore
+    } finally {
+      setAuthChecking(false);
+    }
   }
-
-  useEffect(() => {
-    load();
-  }, []);
 
   async function onLogout() {
     await signOut();
     router.replace('/login');
+  }
+
+  if (authChecking) {
+    return (
+      <div className="grid min-h-screen place-items-center bg-[var(--color-bg)]">
+        <div className="flex flex-col items-center gap-3">
+          <ShieldCheck className="h-10 w-10 animate-pulse text-[var(--color-primary)]" />
+          <p className="text-sm font-medium text-[var(--color-muted)]">Memeriksa sesi login…</p>
+        </div>
+      </div>
+    );
   }
 
   return (
