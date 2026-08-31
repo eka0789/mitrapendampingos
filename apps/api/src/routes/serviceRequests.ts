@@ -165,7 +165,7 @@ srRoutes.post('/', zValidator('json', serviceRequestSchema), requirePermission('
     organization_id: ctx.orgId,
     type: 'service_request',
     title: 'Permintaan Layanan Baru',
-    message: `Mitra ${myPartner.full_name ?? ''} mengajukan layanan (${serviceNames.join(', ')}) untuk ${umkm.nama_usaha}.`,
+    message: `Mitra ${myPartner?.full_name ?? ''} mengajukan layanan (${serviceNames.join(', ')}) untuk ${umkm.nama_usaha}.`,
     metadata: { service_request_id: sr?.id, umkm_id },
   });
 

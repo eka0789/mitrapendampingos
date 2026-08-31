@@ -51,6 +51,39 @@ knowledgeRoutes.post('/', requirePermission('knowledge.manage'), async (c) => {
   return c.json({ data }, 201);
 });
 
+// Update knowledge article (admin/org_admin)
+knowledgeRoutes.patch('/:id', requirePermission('knowledge.manage'), async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+
+  const { data: art } = await admin.from('knowledge_articles').select('id').eq('id', id).eq('organization_id', ctx.orgId).maybeSingle();
+  if (!art) return c.json({ error: { code: 'NOT_FOUND', message: 'Artikel tidak ditemukan.' } }, 404);
+
+  const editable = ['service_id', 'category', 'title', 'body', 'is_published'];
+  const patch: Record<string, unknown> = {};
+  for (const k of editable) {
+    if (body[k] !== undefined) patch[k] = body[k];
+  }
+  if (Object.keys(patch).length === 0) return c.json({ data: { id, noop: true } });
+
+  const { data, error } = await admin.from('knowledge_articles').update(patch).eq('id', id).select('*').single();
+  if (error) return c.json({ error: { code: 'KNOWLEDGE_UPDATE_FAILED', message: 'Gagal memperbarui artikel: ' + error.message } }, 500);
+  return c.json({ data });
+});
+
+// Delete knowledge article (admin/org_admin)
+knowledgeRoutes.delete('/:id', requirePermission('knowledge.manage'), async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const admin = getAdminClient();
+  const { data: art } = await admin.from('knowledge_articles').select('id').eq('id', id).eq('organization_id', ctx.orgId).maybeSingle();
+  if (!art) return c.json({ error: { code: 'NOT_FOUND', message: 'Artikel tidak ditemukan.' } }, 404);
+  await admin.from('knowledge_articles').delete().eq('id', id);
+  return c.json({ data: { id, deleted: true } });
+});
+
 // --- Marketing Materials (Brochures, Posters, Social Assets) ---
 knowledgeRoutes.get('/materials', async (c) => {
   const ctx = c.get('ctx');

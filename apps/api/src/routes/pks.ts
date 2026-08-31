@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { authMiddleware } from '../middlewares/auth';
-import { requireOrg } from '../middlewares/permission';
+import { requireOrg, requirePermission } from '../middlewares/permission';
 import { getAdminClient } from '../lib/supabase';
 import { AppEnv } from '../types';
 import { pksCreateSchema, PksCreateInput } from '@mitraos/shared';
@@ -59,6 +59,62 @@ pksRoutes.get('/:id', async (c) => {
 
   if (error || !pks) return c.json({ error: { code: 'NOT_FOUND', message: 'PKS tidak ditemukan.' } }, 404);
   return c.json({ data: pks });
+});
+
+// Update PKS metadata (admin/org_admin)
+pksRoutes.patch('/:id', requirePermission('pks.manage'), async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+
+  const { data: cur } = await admin.from('pkss').select('id, status').eq('id', id).eq('organization_id', ctx.orgId).is('deleted_at', null).maybeSingle();
+  if (!cur) return c.json({ error: { code: 'NOT_FOUND', message: 'PKS tidak ditemukan.' } }, 404);
+
+  const editable = ['title', 'relationship_type', 'start_date', 'end_date', 'expiry_date', 'notes', 'status'];
+  const patch: Record<string, unknown> = {};
+  for (const k of editable) {
+    if (body[k] !== undefined) patch[k] = body[k];
+  }
+  // Keep expiry in sync with end_date unless explicitly provided
+  if (body.end_date !== undefined && body.expiry_date === undefined) patch.expiry_date = body.end_date;
+  if (Object.keys(patch).length === 0) return c.json({ data: { id, noop: true } });
+
+  const { data, error } = await admin.from('pkss').update(patch).eq('id', id).select('*').single();
+  if (error) return c.json({ error: { code: 'PKS_UPDATE_FAILED', message: 'Gagal memperbarui PKS: ' + error.message } }, 500);
+
+  await admin.from('activity_logs').insert({
+    organization_id: ctx.orgId,
+    actor_type: 'user',
+    actor_id: ctx.userId,
+    entity_type: 'pks',
+    entity_id: id,
+    action: 'pks.updated',
+    payload: { fields: Object.keys(patch) },
+  });
+
+  return c.json({ data });
+});
+
+// Soft-delete PKS (admin/org_admin)
+pksRoutes.delete('/:id', requirePermission('pks.manage'), async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const admin = getAdminClient();
+  const { data: cur } = await admin.from('pkss').select('id').eq('id', id).eq('organization_id', ctx.orgId).is('deleted_at', null).maybeSingle();
+  if (!cur) return c.json({ error: { code: 'NOT_FOUND', message: 'PKS tidak ditemukan.' } }, 404);
+
+  await admin.from('pkss').update({ deleted_at: new Date().toISOString() }).eq('id', id);
+  await admin.from('activity_logs').insert({
+    organization_id: ctx.orgId,
+    actor_type: 'user',
+    actor_id: ctx.userId,
+    entity_type: 'pks',
+    entity_id: id,
+    action: 'pks.deleted',
+    payload: { soft: true },
+  });
+  return c.json({ data: { id, deleted_at: true } });
 });
 
 // Create PKS (draft)

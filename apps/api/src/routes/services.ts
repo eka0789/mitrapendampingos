@@ -47,4 +47,37 @@ serviceRoutes.post('/', requirePermission('services.manage'), async (c) => {
   return c.json({ data }, 201);
 });
 
+// Update service (admin/org_admin)
+serviceRoutes.patch('/:id', requirePermission('services.manage'), async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+
+  const { data: svc } = await admin.from('services').select('id').eq('id', id).eq('organization_id', ctx.orgId).maybeSingle();
+  if (!svc) return c.json({ error: { code: 'NOT_FOUND', message: 'Layanan tidak ditemukan.' } }, 404);
+
+  const editable = ['category_id', 'name', 'description', 'price', 'required_documents', 'is_active'];
+  const patch: Record<string, unknown> = {};
+  for (const k of editable) {
+    if (body[k] !== undefined) patch[k] = body[k];
+  }
+  if (Object.keys(patch).length === 0) return c.json({ data: { id, noop: true } });
+
+  const { data, error } = await admin.from('services').update(patch).eq('id', id).select('*').single();
+  if (error) return c.json({ error: { code: 'SERVICE_UPDATE_FAILED', message: 'Gagal memperbarui layanan: ' + error.message } }, 500);
+  return c.json({ data });
+});
+
+// Soft-delete service (admin/org_admin) — keep for PKS/service_request history
+serviceRoutes.delete('/:id', requirePermission('services.manage'), async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const admin = getAdminClient();
+  const { data: svc } = await admin.from('services').select('id').eq('id', id).eq('organization_id', ctx.orgId).maybeSingle();
+  if (!svc) return c.json({ error: { code: 'NOT_FOUND', message: 'Layanan tidak ditemukan.' } }, 404);
+  await admin.from('services').update({ is_active: false }).eq('id', id);
+  return c.json({ data: { id, is_active: false } });
+});
+
 export default serviceRoutes;

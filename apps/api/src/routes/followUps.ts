@@ -63,6 +63,48 @@ followUpRoutes.post('/', async (c) => {
   return c.json({ data }, 201);
 });
 
+// Update follow-up (owner/admin) — reschedule, change note/type, manually set status
+followUpRoutes.patch('/:id', async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+
+  const { data: cur } = await admin.from('follow_ups').select('id').eq('id', id).eq('organization_id', ctx.orgId).maybeSingle();
+  if (!cur) return c.json({ error: { code: 'NOT_FOUND', message: 'Follow-up tidak ditemukan.' } }, 404);
+
+  const editable = ['type', 'note', 'scheduled_at', 'status'];
+  const patch: Record<string, unknown> = {};
+  for (const k of editable) {
+    if (body[k] !== undefined) {
+      if (k === 'type' && !(FOLLOW_UP_TYPES as readonly string[]).includes(body[k])) {
+        return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Tipe follow-up tidak valid.' } }, 422);
+      }
+      if (k === 'status' && !(FOLLOW_UP_STATUS as readonly string[]).includes(body[k])) {
+        return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Status follow-up tidak valid.' } }, 422);
+      }
+      patch[k] = body[k];
+    }
+  }
+  if (body.completed_at === true) patch.completed_at = new Date().toISOString();
+  if (Object.keys(patch).length === 0) return c.json({ data: { id, noop: true } });
+
+  const { data, error } = await admin.from('follow_ups').update(patch).eq('id', id).select('*').single();
+  if (error) return c.json({ error: { code: 'FU_UPDATE_FAILED', message: 'Gagal memperbarui follow-up: ' + error.message } }, 500);
+  return c.json({ data });
+});
+
+// Soft-delete follow-up (owner/admin)
+followUpRoutes.delete('/:id', async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const admin = getAdminClient();
+  const { data: cur } = await admin.from('follow_ups').select('id').eq('id', id).eq('organization_id', ctx.orgId).maybeSingle();
+  if (!cur) return c.json({ error: { code: 'NOT_FOUND', message: 'Follow-up tidak ditemukan.' } }, 404);
+  await admin.from('follow_ups').update({ status: 'CANCELLED' }).eq('id', id);
+  return c.json({ data: { id, status: 'CANCELLED' } });
+});
+
 // Complete follow-up
 followUpRoutes.post('/:id/complete', async (c) => {
   const ctx = c.get('ctx');

@@ -19,6 +19,76 @@ partnerRoutes.get('/', async (c) => {
   return c.json({ data: data ?? [] });
 });
 
+// Get single partner detail
+partnerRoutes.get('/:id', async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const admin = getAdminClient();
+  const { data: p, error } = await admin
+    .from('partners')
+    .select('*')
+    .eq('id', id)
+    .eq('organization_id', ctx.orgId)
+    .is('deleted_at', null)
+    .maybeSingle();
+  if (error || !p) return c.json({ error: { code: 'NOT_FOUND', message: 'Mitra tidak ditemukan.' } }, 404);
+  return c.json({ data: p });
+});
+
+// Update partner details (admin/manager edits profile; status via dedicated endpoints)
+partnerRoutes.patch('/:id', requirePermission('partners.approve'), async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+
+  const { data: p } = await admin.from('partners').select('id').eq('id', id).eq('organization_id', ctx.orgId).is('deleted_at', null).maybeSingle();
+  if (!p) return c.json({ error: { code: 'NOT_FOUND', message: 'Mitra tidak ditemukan.' } }, 404);
+
+  const editable = ['full_name', 'whatsapp', 'email', 'city', 'regency', 'district', 'address', 'org_name', 'org_type', 'pic', 'partner_type', 'area_kerja', 'sumber_jaringan', 'pengalaman', 'jumlah_jaringan_umkm', 'jenis_umkm'];
+  const patch: Record<string, unknown> = {};
+  for (const k of editable) {
+    if (body[k] !== undefined) patch[k] = body[k];
+  }
+  if (Object.keys(patch).length === 0) return c.json({ data: { id, noop: true } });
+
+  const { data, error } = await admin.from('partners').update(patch).eq('id', id).select('*').single();
+  if (error) return c.json({ error: { code: 'PARTNER_UPDATE_FAILED', message: 'Gagal memperbarui mitra: ' + error.message } }, 500);
+
+  await admin.from('activity_logs').insert({
+    organization_id: ctx.orgId,
+    actor_type: 'user',
+    actor_id: ctx.userId,
+    entity_type: 'partner',
+    entity_id: id,
+    action: 'partner.updated',
+    payload: { fields: Object.keys(patch) },
+  });
+
+  return c.json({ data });
+});
+
+// Soft-delete partner (admin only)
+partnerRoutes.delete('/:id', requirePermission('partners.approve'), async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const admin = getAdminClient();
+  const { data: p } = await admin.from('partners').select('id').eq('id', id).eq('organization_id', ctx.orgId).is('deleted_at', null).maybeSingle();
+  if (!p) return c.json({ error: { code: 'NOT_FOUND', message: 'Mitra tidak ditemukan.' } }, 404);
+
+  await admin.from('partners').update({ deleted_at: new Date().toISOString(), status: 'INACTIVE' }).eq('id', id);
+  await admin.from('activity_logs').insert({
+    organization_id: ctx.orgId,
+    actor_type: 'user',
+    actor_id: ctx.userId,
+    entity_type: 'partner',
+    entity_id: id,
+    action: 'partner.deleted',
+    payload: { soft: true },
+  });
+  return c.json({ data: { id, deleted_at: true } });
+});
+
 // Onboard self: profile step
 partnerRoutes.post('/onboarding/profile', async (c) => {
   const ctx = c.get('ctx');

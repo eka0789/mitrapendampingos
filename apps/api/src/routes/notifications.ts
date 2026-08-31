@@ -43,4 +43,18 @@ notifRoutes.post('/read-all', async (c) => {
   return c.json({ data: { ok: true } });
 });
 
+// Dismiss a notification (owner)
+notifRoutes.post('/:id/dismiss', async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const admin = getAdminClient();
+  let q = admin.from('notifications').select('id').eq('id', id).eq('organization_id', ctx.orgId);
+  if (ctx.partnerId) q = q.eq('partner_id', ctx.partnerId);
+  else q = q.eq('user_id', ctx.userId);
+  const { data: cur } = await q.maybeSingle();
+  if (!cur) return c.json({ error: { code: 'NOT_FOUND', message: 'Notifikasi tidak ditemukan.' } }, 404);
+  await admin.from('notifications').update({ is_read: true, read_at: new Date().toISOString() }).eq('id', id);
+  return c.json({ data: { id, dismissed: true } });
+});
+
 export default notifRoutes;

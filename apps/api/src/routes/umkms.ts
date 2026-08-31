@@ -4,7 +4,7 @@ import { requirePermission, requireOrg } from '../middlewares/permission';
 import { zValidator } from '../middlewares/validate';
 import { getAdminClient } from '../lib/supabase';
 import { AppEnv } from '../types';
-import { umkmCreateSchema, UmkmCreateInput } from '@mitraos/shared';
+import { umkmCreateSchema, UmkmCreateInput, UMKM_RELATIONSHIP } from '@mitraos/shared';
 import { findDuplicateUmkm } from '../services/duplicateDetection';
 import { claimProvisionalOwnership, transferOwnershipForUmkm } from '../services/ownership';
 
@@ -22,6 +22,82 @@ umkmRoutes.get('/', requirePermission('umkms.view_all'), async (c) => {
   const { data, error } = await q;
   if (error) return c.json({ error: { code: 'UMKM_LIST_FAILED', message: 'Gagal memuat UMKM: ' + error.message } }, 500);
   return c.json({ data: data ?? [] });
+});
+
+// Get single UMKM detail (owner/admin/assigned)
+umkmRoutes.get('/:id', async (c) => {
+  const ctx = c.get('ctx');
+  const umkmId = c.req.param('id');
+  const admin = getAdminClient();
+  const { data: umkm, error } = await admin
+    .from('umkms')
+    .select('*, umkm_assessments(*)')
+    .eq('id', umkmId)
+    .eq('organization_id', ctx.orgId)
+    .is('deleted_at', null)
+    .maybeSingle();
+  if (error || !umkm) return c.json({ error: { code: 'NOT_FOUND', message: 'UMKM tidak ditemukan.' } }, 404);
+  return c.json({ data: umkm });
+});
+
+// Update UMKM details (owner/admin/assigned; partners cannot change owner)
+umkmRoutes.patch('/:id', requirePermission('umkms.update'), async (c) => {
+  const ctx = c.get('ctx');
+  const umkmId = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+
+  const { data: umkm } = await admin.from('umkms').select('id, owner_partner_id').eq('id', umkmId).eq('organization_id', ctx.orgId).is('deleted_at', null).maybeSingle();
+  if (!umkm) return c.json({ error: { code: 'NOT_FOUND', message: 'UMKM tidak ditemukan.' } }, 404);
+
+  // Allowlist editable fields; ownership is changed only via the dedicated transfer endpoint.
+  const editable = ['nama_usaha', 'nama_pemilik', 'whatsapp', 'email', 'kota_kabupaten', 'kecamatan', 'jenis_usaha', 'nib', 'status_usaha', 'next_best_action'];
+  const patch: Record<string, unknown> = {};
+  for (const k of editable) {
+    if (body[k] !== undefined) patch[k] = body[k];
+  }
+  if (body.relationship_status !== undefined && (UMKM_RELATIONSHIP as readonly string[]).includes(body.relationship_status)) {
+    patch.relationship_status = body.relationship_status;
+  }
+  if (Object.keys(patch).length === 0) return c.json({ data: { id: umkmId, noop: true } });
+
+  const { data, error } = await admin.from('umkms').update(patch).eq('id', umkmId).select('*').single();
+  if (error) return c.json({ error: { code: 'UMKM_UPDATE_FAILED', message: 'Gagal memperbarui UMKM: ' + error.message } }, 500);
+
+  await admin.from('activity_logs').insert({
+    organization_id: ctx.orgId,
+    actor_type: 'user',
+    actor_id: ctx.userId,
+    entity_type: 'umkm',
+    entity_id: umkmId,
+    action: 'umkm.updated',
+    payload: { fields: Object.keys(patch) },
+  });
+
+  return c.json({ data });
+});
+
+// Soft-delete UMKM (admin only)
+umkmRoutes.delete('/:id', requirePermission('umkms.update'), async (c) => {
+  const ctx = c.get('ctx');
+  const umkmId = c.req.param('id');
+  const admin = getAdminClient();
+  const { data: umkm } = await admin.from('umkms').select('id').eq('id', umkmId).eq('organization_id', ctx.orgId).is('deleted_at', null).maybeSingle();
+  if (!umkm) return c.json({ error: { code: 'NOT_FOUND', message: 'UMKM tidak ditemukan.' } }, 404);
+
+  await admin.from('umkms').update({ deleted_at: new Date().toISOString(), relationship_status: 'INACTIVE' }).eq('id', umkmId);
+
+  await admin.from('activity_logs').insert({
+    organization_id: ctx.orgId,
+    actor_type: 'user',
+    actor_id: ctx.userId,
+    entity_type: 'umkm',
+    entity_id: umkmId,
+    action: 'umkm.deleted',
+    payload: { soft: true },
+  });
+
+  return c.json({ data: { id: umkmId, deleted_at: true } });
 });
 
 // Pre-submit duplicate check

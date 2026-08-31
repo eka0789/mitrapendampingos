@@ -18214,7 +18214,7 @@ function canTransitionService(currentStatus, nextStatus) {
   if (!allowed) return false;
   return allowed.includes(nextStatus);
 }
-var PARTNER_TYPES, SERVICE_TRANSITIONS, FOLLOW_UP_TYPES, FOLLOW_UP_STATUS, PKS_TYPES, COMMISSION_STATUS, COMMISSION_TYPES;
+var PARTNER_TYPES, UMKM_RELATIONSHIP, SERVICE_TRANSITIONS, FOLLOW_UP_TYPES, FOLLOW_UP_STATUS, PKS_TYPES, COMMISSION_STATUS, COMMISSION_TYPES;
 var init_constants = __esm({
   "../../packages/shared/src/constants.ts"() {
     "use strict";
@@ -18228,6 +18228,14 @@ var init_constants = __esm({
       "INSTITUTION",
       "CORPORATE",
       "OTHER"
+    ];
+    UMKM_RELATIONSHIP = [
+      "PROSPECT",
+      "CONTACTED",
+      "ASSESSMENT",
+      "ACTIVE_CLIENT",
+      "COMPLETED",
+      "INACTIVE"
     ];
     SERVICE_TRANSITIONS = {
       LEAD: ["CONTACTED", "LOST"],
@@ -29406,6 +29414,58 @@ partnerRoutes.get("/", async (c) => {
   if (error) return c.json({ error: { code: "PARTNER_LIST_FAILED", message: "Gagal memuat mitra: " + error.message } }, 500);
   return c.json({ data: data ?? [] });
 });
+partnerRoutes.get("/:id", async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: p, error } = await admin.from("partners").select("*").eq("id", id).eq("organization_id", ctx.orgId).is("deleted_at", null).maybeSingle();
+  if (error || !p) return c.json({ error: { code: "NOT_FOUND", message: "Mitra tidak ditemukan." } }, 404);
+  return c.json({ data: p });
+});
+partnerRoutes.patch("/:id", requirePermission("partners.approve"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const { data: p } = await admin.from("partners").select("id").eq("id", id).eq("organization_id", ctx.orgId).is("deleted_at", null).maybeSingle();
+  if (!p) return c.json({ error: { code: "NOT_FOUND", message: "Mitra tidak ditemukan." } }, 404);
+  const editable = ["full_name", "whatsapp", "email", "city", "regency", "district", "address", "org_name", "org_type", "pic", "partner_type", "area_kerja", "sumber_jaringan", "pengalaman", "jumlah_jaringan_umkm", "jenis_umkm"];
+  const patch = {};
+  for (const k of editable) {
+    if (body[k] !== void 0) patch[k] = body[k];
+  }
+  if (Object.keys(patch).length === 0) return c.json({ data: { id, noop: true } });
+  const { data, error } = await admin.from("partners").update(patch).eq("id", id).select("*").single();
+  if (error) return c.json({ error: { code: "PARTNER_UPDATE_FAILED", message: "Gagal memperbarui mitra: " + error.message } }, 500);
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "user",
+    actor_id: ctx.userId,
+    entity_type: "partner",
+    entity_id: id,
+    action: "partner.updated",
+    payload: { fields: Object.keys(patch) }
+  });
+  return c.json({ data });
+});
+partnerRoutes.delete("/:id", requirePermission("partners.approve"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: p } = await admin.from("partners").select("id").eq("id", id).eq("organization_id", ctx.orgId).is("deleted_at", null).maybeSingle();
+  if (!p) return c.json({ error: { code: "NOT_FOUND", message: "Mitra tidak ditemukan." } }, 404);
+  await admin.from("partners").update({ deleted_at: (/* @__PURE__ */ new Date()).toISOString(), status: "INACTIVE" }).eq("id", id);
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "user",
+    actor_id: ctx.userId,
+    entity_type: "partner",
+    entity_id: id,
+    action: "partner.deleted",
+    payload: { soft: true }
+  });
+  return c.json({ data: { id, deleted_at: true } });
+});
 partnerRoutes.post("/onboarding/profile", async (c) => {
   const ctx = c.get("ctx");
   const parsed = partnerProfileSchema.safeParse(await c.req.json().catch(() => ({})));
@@ -29571,6 +29631,61 @@ umkmRoutes.get("/", requirePermission("umkms.view_all"), async (c) => {
   if (error) return c.json({ error: { code: "UMKM_LIST_FAILED", message: "Gagal memuat UMKM: " + error.message } }, 500);
   return c.json({ data: data ?? [] });
 });
+umkmRoutes.get("/:id", async (c) => {
+  const ctx = c.get("ctx");
+  const umkmId = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: umkm, error } = await admin.from("umkms").select("*, umkm_assessments(*)").eq("id", umkmId).eq("organization_id", ctx.orgId).is("deleted_at", null).maybeSingle();
+  if (error || !umkm) return c.json({ error: { code: "NOT_FOUND", message: "UMKM tidak ditemukan." } }, 404);
+  return c.json({ data: umkm });
+});
+umkmRoutes.patch("/:id", requirePermission("umkms.update"), async (c) => {
+  const ctx = c.get("ctx");
+  const umkmId = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const { data: umkm } = await admin.from("umkms").select("id, owner_partner_id").eq("id", umkmId).eq("organization_id", ctx.orgId).is("deleted_at", null).maybeSingle();
+  if (!umkm) return c.json({ error: { code: "NOT_FOUND", message: "UMKM tidak ditemukan." } }, 404);
+  const editable = ["nama_usaha", "nama_pemilik", "whatsapp", "email", "kota_kabupaten", "kecamatan", "jenis_usaha", "nib", "status_usaha", "next_best_action"];
+  const patch = {};
+  for (const k of editable) {
+    if (body[k] !== void 0) patch[k] = body[k];
+  }
+  if (body.relationship_status !== void 0 && UMKM_RELATIONSHIP.includes(body.relationship_status)) {
+    patch.relationship_status = body.relationship_status;
+  }
+  if (Object.keys(patch).length === 0) return c.json({ data: { id: umkmId, noop: true } });
+  const { data, error } = await admin.from("umkms").update(patch).eq("id", umkmId).select("*").single();
+  if (error) return c.json({ error: { code: "UMKM_UPDATE_FAILED", message: "Gagal memperbarui UMKM: " + error.message } }, 500);
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "user",
+    actor_id: ctx.userId,
+    entity_type: "umkm",
+    entity_id: umkmId,
+    action: "umkm.updated",
+    payload: { fields: Object.keys(patch) }
+  });
+  return c.json({ data });
+});
+umkmRoutes.delete("/:id", requirePermission("umkms.update"), async (c) => {
+  const ctx = c.get("ctx");
+  const umkmId = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: umkm } = await admin.from("umkms").select("id").eq("id", umkmId).eq("organization_id", ctx.orgId).is("deleted_at", null).maybeSingle();
+  if (!umkm) return c.json({ error: { code: "NOT_FOUND", message: "UMKM tidak ditemukan." } }, 404);
+  await admin.from("umkms").update({ deleted_at: (/* @__PURE__ */ new Date()).toISOString(), relationship_status: "INACTIVE" }).eq("id", umkmId);
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "user",
+    actor_id: ctx.userId,
+    entity_type: "umkm",
+    entity_id: umkmId,
+    action: "umkm.deleted",
+    payload: { soft: true }
+  });
+  return c.json({ data: { id: umkmId, deleted_at: true } });
+});
 umkmRoutes.post("/check-duplicate", async (c) => {
   const ctx = c.get("ctx");
   const body = await c.req.json().catch(() => ({}));
@@ -29692,6 +29807,32 @@ serviceRoutes.post("/", requirePermission("services.manage"), async (c) => {
   }).select("*").single();
   if (error) return c.json({ error: { code: "SERVICE_CREATE_FAILED", message: "Gagal menambah layanan: " + error.message } }, 500);
   return c.json({ data }, 201);
+});
+serviceRoutes.patch("/:id", requirePermission("services.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const { data: svc } = await admin.from("services").select("id").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!svc) return c.json({ error: { code: "NOT_FOUND", message: "Layanan tidak ditemukan." } }, 404);
+  const editable = ["category_id", "name", "description", "price", "required_documents", "is_active"];
+  const patch = {};
+  for (const k of editable) {
+    if (body[k] !== void 0) patch[k] = body[k];
+  }
+  if (Object.keys(patch).length === 0) return c.json({ data: { id, noop: true } });
+  const { data, error } = await admin.from("services").update(patch).eq("id", id).select("*").single();
+  if (error) return c.json({ error: { code: "SERVICE_UPDATE_FAILED", message: "Gagal memperbarui layanan: " + error.message } }, 500);
+  return c.json({ data });
+});
+serviceRoutes.delete("/:id", requirePermission("services.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: svc } = await admin.from("services").select("id").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!svc) return c.json({ error: { code: "NOT_FOUND", message: "Layanan tidak ditemukan." } }, 404);
+  await admin.from("services").update({ is_active: false }).eq("id", id);
+  return c.json({ data: { id, is_active: false } });
 });
 var services_default = serviceRoutes;
 
@@ -29854,7 +29995,7 @@ srRoutes.post("/", zValidator("json", serviceRequestSchema), requirePermission("
     organization_id: ctx.orgId,
     type: "service_request",
     title: "Permintaan Layanan Baru",
-    message: `Mitra ${myPartner.full_name ?? ""} mengajukan layanan (${serviceNames.join(", ")}) untuk ${umkm.nama_usaha}.`,
+    message: `Mitra ${myPartner?.full_name ?? ""} mengajukan layanan (${serviceNames.join(", ")}) untuk ${umkm.nama_usaha}.`,
     metadata: { service_request_id: sr?.id, umkm_id }
   });
   await admin.from("umkms").update({ relationship_status: "ACTIVE_CLIENT" }).eq("id", umkm_id);
@@ -30129,6 +30270,51 @@ pksRoutes.get("/:id", async (c) => {
   if (error || !pks) return c.json({ error: { code: "NOT_FOUND", message: "PKS tidak ditemukan." } }, 404);
   return c.json({ data: pks });
 });
+pksRoutes.patch("/:id", requirePermission("pks.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const { data: cur } = await admin.from("pkss").select("id, status").eq("id", id).eq("organization_id", ctx.orgId).is("deleted_at", null).maybeSingle();
+  if (!cur) return c.json({ error: { code: "NOT_FOUND", message: "PKS tidak ditemukan." } }, 404);
+  const editable = ["title", "relationship_type", "start_date", "end_date", "expiry_date", "notes", "status"];
+  const patch = {};
+  for (const k of editable) {
+    if (body[k] !== void 0) patch[k] = body[k];
+  }
+  if (body.end_date !== void 0 && body.expiry_date === void 0) patch.expiry_date = body.end_date;
+  if (Object.keys(patch).length === 0) return c.json({ data: { id, noop: true } });
+  const { data, error } = await admin.from("pkss").update(patch).eq("id", id).select("*").single();
+  if (error) return c.json({ error: { code: "PKS_UPDATE_FAILED", message: "Gagal memperbarui PKS: " + error.message } }, 500);
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "user",
+    actor_id: ctx.userId,
+    entity_type: "pks",
+    entity_id: id,
+    action: "pks.updated",
+    payload: { fields: Object.keys(patch) }
+  });
+  return c.json({ data });
+});
+pksRoutes.delete("/:id", requirePermission("pks.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: cur } = await admin.from("pkss").select("id").eq("id", id).eq("organization_id", ctx.orgId).is("deleted_at", null).maybeSingle();
+  if (!cur) return c.json({ error: { code: "NOT_FOUND", message: "PKS tidak ditemukan." } }, 404);
+  await admin.from("pkss").update({ deleted_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", id);
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "user",
+    actor_id: ctx.userId,
+    entity_type: "pks",
+    entity_id: id,
+    action: "pks.deleted",
+    payload: { soft: true }
+  });
+  return c.json({ data: { id, deleted_at: true } });
+});
 pksRoutes.post("/", zValidator("json", pksCreateSchema), async (c) => {
   const ctx = c.get("ctx");
   const { title, relationship_type, start_date, end_date, party_name, party_type, area, service_ids } = c.req.parsed;
@@ -30279,6 +30465,41 @@ followUpRoutes.post("/", async (c) => {
   if (error) return c.json({ error: { code: "FU_CREATE_FAILED", message: "Gagal membuat follow-up: " + error.message } }, 500);
   return c.json({ data }, 201);
 });
+followUpRoutes.patch("/:id", async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const { data: cur } = await admin.from("follow_ups").select("id").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!cur) return c.json({ error: { code: "NOT_FOUND", message: "Follow-up tidak ditemukan." } }, 404);
+  const editable = ["type", "note", "scheduled_at", "status"];
+  const patch = {};
+  for (const k of editable) {
+    if (body[k] !== void 0) {
+      if (k === "type" && !FOLLOW_UP_TYPES.includes(body[k])) {
+        return c.json({ error: { code: "VALIDATION_ERROR", message: "Tipe follow-up tidak valid." } }, 422);
+      }
+      if (k === "status" && !FOLLOW_UP_STATUS.includes(body[k])) {
+        return c.json({ error: { code: "VALIDATION_ERROR", message: "Status follow-up tidak valid." } }, 422);
+      }
+      patch[k] = body[k];
+    }
+  }
+  if (body.completed_at === true) patch.completed_at = (/* @__PURE__ */ new Date()).toISOString();
+  if (Object.keys(patch).length === 0) return c.json({ data: { id, noop: true } });
+  const { data, error } = await admin.from("follow_ups").update(patch).eq("id", id).select("*").single();
+  if (error) return c.json({ error: { code: "FU_UPDATE_FAILED", message: "Gagal memperbarui follow-up: " + error.message } }, 500);
+  return c.json({ data });
+});
+followUpRoutes.delete("/:id", async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: cur } = await admin.from("follow_ups").select("id").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!cur) return c.json({ error: { code: "NOT_FOUND", message: "Follow-up tidak ditemukan." } }, 404);
+  await admin.from("follow_ups").update({ status: "CANCELLED" }).eq("id", id);
+  return c.json({ data: { id, status: "CANCELLED" } });
+});
 followUpRoutes.post("/:id/complete", async (c) => {
   const ctx = c.get("ctx");
   const id = c.req.param("id");
@@ -30323,6 +30544,18 @@ notifRoutes.post("/read-all", async (c) => {
   else q = q.eq("user_id", ctx.userId).is("is_read", false);
   await q;
   return c.json({ data: { ok: true } });
+});
+notifRoutes.post("/:id/dismiss", async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  let q = admin.from("notifications").select("id").eq("id", id).eq("organization_id", ctx.orgId);
+  if (ctx.partnerId) q = q.eq("partner_id", ctx.partnerId);
+  else q = q.eq("user_id", ctx.userId);
+  const { data: cur } = await q.maybeSingle();
+  if (!cur) return c.json({ error: { code: "NOT_FOUND", message: "Notifikasi tidak ditemukan." } }, 404);
+  await admin.from("notifications").update({ is_read: true, read_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", id);
+  return c.json({ data: { id, dismissed: true } });
 });
 var notifications_default = notifRoutes;
 
@@ -30687,6 +30920,32 @@ knowledgeRoutes.post("/", requirePermission("knowledge.manage"), async (c) => {
   }).select("*").single();
   if (error) return c.json({ error: { code: "KNOWLEDGE_CREATE_FAILED", message: "Gagal membuat artikel: " + error.message } }, 500);
   return c.json({ data }, 201);
+});
+knowledgeRoutes.patch("/:id", requirePermission("knowledge.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const { data: art } = await admin.from("knowledge_articles").select("id").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!art) return c.json({ error: { code: "NOT_FOUND", message: "Artikel tidak ditemukan." } }, 404);
+  const editable = ["service_id", "category", "title", "body", "is_published"];
+  const patch = {};
+  for (const k of editable) {
+    if (body[k] !== void 0) patch[k] = body[k];
+  }
+  if (Object.keys(patch).length === 0) return c.json({ data: { id, noop: true } });
+  const { data, error } = await admin.from("knowledge_articles").update(patch).eq("id", id).select("*").single();
+  if (error) return c.json({ error: { code: "KNOWLEDGE_UPDATE_FAILED", message: "Gagal memperbarui artikel: " + error.message } }, 500);
+  return c.json({ data });
+});
+knowledgeRoutes.delete("/:id", requirePermission("knowledge.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: art } = await admin.from("knowledge_articles").select("id").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!art) return c.json({ error: { code: "NOT_FOUND", message: "Artikel tidak ditemukan." } }, 404);
+  await admin.from("knowledge_articles").delete().eq("id", id);
+  return c.json({ data: { id, deleted: true } });
 });
 knowledgeRoutes.get("/materials", async (c) => {
   const ctx = c.get("ctx");
