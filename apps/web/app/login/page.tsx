@@ -26,8 +26,14 @@ export default function LoginPage() {
     setLoading(true);
     const { error } = await signIn(email, password);
     setLoading(false);
-    if (error) setError('Email atau kata sandi salah.');
-    else router.push('/');
+    if (error) {
+      const raw = error.message || 'Email atau kata sandi salah.';
+      setError(raw.toLowerCase().includes('confirm')
+        ? 'Email belum dikonfirmasi. Periksa kotak masuk Anda untuk tautan konfirmasi, atau hubungi admin.'
+        : raw);
+    } else {
+      router.push('/');
+    }
   }
 
   return (

@@ -12,7 +12,7 @@ authRoutes.post('/register', zValidator('json', registerSchema), async (c) => {
   const supabase = getUserClient('');
   const { data, error } = await supabase.auth.signUp({ email, password, options: { data: { full_name } } });
   if (error) return c.json({ error: { code: 'REGISTER_FAILED', message: error.message } }, 400);
-  return c.json({ data: { user: data.user }, meta: { confirmation_required: !!data.session } }, 201);
+  return c.json({ data: { user: data.user }, meta: { confirmation_required: !data.session } }, 201);
 });
 
 authRoutes.post('/login', zValidator('json', loginSchema), async (c) => {
