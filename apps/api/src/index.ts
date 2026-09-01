@@ -18,6 +18,9 @@ import dashRoutes from './routes/dashboard';
 import assignmentRoutes from './routes/assignments';
 import knowledgeRoutes from './routes/knowledge';
 import activityLogRoutes from './routes/activityLogs';
+import pipelineRoutes from './routes/pipeline';
+import auditLogRoutes from './routes/auditLogs';
+import paymentBatchRoutes from './routes/paymentBatches';
 
 export const app = new Hono<AppEnv>();
 
@@ -42,7 +45,7 @@ app.get('/', (c) =>
   c.json({
     service: 'mitraos',
     status: 'ok',
-    endpoints: ['/api/health', '/api/auth', '/api/organizations', '/api/partners', '/api/umkms', '/api/services', '/api/service-requests', '/api/commissions', '/api/pks', '/api/follow-ups', '/api/notifications', '/api/documents', '/api/reports', '/api/dashboard', '/api/assignments', '/api/knowledge', '/api/activity-logs'],
+    endpoints: ['/api/health', '/api/auth', '/api/organizations', '/api/partners', '/api/umkms', '/api/services', '/api/service-requests', '/api/commissions', '/api/pks', '/api/follow-ups', '/api/notifications', '/api/documents', '/api/reports', '/api/dashboard', '/api/assignments', '/api/knowledge', '/api/activity-logs', '/api/pipeline', '/api/audit-logs', '/api/payment-batches'],
   }),
 );
 
@@ -62,6 +65,9 @@ app.route('/api/dashboard', dashRoutes);
 app.route('/api/assignments', assignmentRoutes);
 app.route('/api/knowledge', knowledgeRoutes);
 app.route('/api/activity-logs', activityLogRoutes);
+app.route('/api/pipeline', pipelineRoutes);
+app.route('/api/audit-logs', auditLogRoutes);
+app.route('/api/payment-batches', paymentBatchRoutes);
 
 // Local dev entrypoint uses @hono/node-server; for Vercel use handler.
 export const handler = app.fetch;

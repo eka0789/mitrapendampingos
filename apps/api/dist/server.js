@@ -18214,7 +18214,13 @@ function canTransitionService(currentStatus, nextStatus) {
   if (!allowed) return false;
   return allowed.includes(nextStatus);
 }
-var PARTNER_TYPES, UMKM_RELATIONSHIP, SERVICE_TRANSITIONS, FOLLOW_UP_TYPES, FOLLOW_UP_STATUS, PKS_TYPES, COMMISSION_STATUS, COMMISSION_TYPES;
+function canTransitionPks(currentStatus, nextStatus) {
+  if (currentStatus === nextStatus) return true;
+  const allowed = PKS_TRANSITIONS[currentStatus];
+  if (!allowed) return false;
+  return allowed.includes(nextStatus);
+}
+var PARTNER_TYPES, UMKM_RELATIONSHIP, SERVICE_TRANSITIONS, PKS_TRANSITIONS, PKS_EXPIRY_WINDOWS, FOLLOW_UP_TYPES, FOLLOW_UP_STATUS, PKS_STATUS, PKS_TYPES, COMMISSION_STATUS, COMMISSION_TYPES;
 var init_constants = __esm({
   "../../packages/shared/src/constants.ts"() {
     "use strict";
@@ -18254,6 +18260,18 @@ var init_constants = __esm({
       COMMISSION_GENERATED: ["COMMISSION_PAID"],
       COMMISSION_PAID: []
     };
+    PKS_TRANSITIONS = {
+      DRAFT: ["IN_REVIEW", "TERMINATED"],
+      IN_REVIEW: ["NEGOTIATION", "READY_TO_SIGN", "DRAFT", "TERMINATED"],
+      NEGOTIATION: ["READY_TO_SIGN", "IN_REVIEW", "TERMINATED"],
+      READY_TO_SIGN: ["SIGNED", "NEGOTIATION", "TERMINATED"],
+      SIGNED: ["ACTIVE", "TERMINATED"],
+      ACTIVE: ["EXPIRING_SOON", "EXPIRED", "TERMINATED"],
+      EXPIRING_SOON: ["EXPIRED", "ACTIVE", "TERMINATED"],
+      EXPIRED: ["ACTIVE", "TERMINATED"],
+      TERMINATED: []
+    };
+    PKS_EXPIRY_WINDOWS = [90, 60, 30];
     FOLLOW_UP_TYPES = [
       "WHATSAPP",
       "PHONE",
@@ -18264,6 +18282,17 @@ var init_constants = __esm({
       "SERVICE_FOLLOWUP"
     ];
     FOLLOW_UP_STATUS = ["PENDING", "DONE", "OVERDUE", "CANCELLED"];
+    PKS_STATUS = [
+      "DRAFT",
+      "IN_REVIEW",
+      "NEGOTIATION",
+      "READY_TO_SIGN",
+      "SIGNED",
+      "ACTIVE",
+      "EXPIRING_SOON",
+      "EXPIRED",
+      "TERMINATED"
+    ];
     PKS_TYPES = ["INDIVIDUAL_PARTNER", "BUSINESS_PARTNER", "INSTITUTION", "CORPORATE", "COMMUNITY", "OTHER"];
     COMMISSION_STATUS = ["PENDING", "QUALIFIED", "APPROVED", "PROCESSING", "PAID", "CANCELLED", "REVERSED"];
     COMMISSION_TYPES = ["COMMISSION_CLOSING", "PENDAMPINGAN_FEE"];
@@ -29298,6 +29327,44 @@ authRoutes.post("/logout", async (c) => {
   }
   return c.json({ data: { ok: true } });
 });
+authRoutes.get("/me", async (c) => {
+  const token = (c.req.header("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+  if (!token) return c.json({ error: { code: "UNAUTHENTICATED", message: "Sesi berakhir. Silakan masuk kembali." } }, 401);
+  const supabase = getUserClient(token);
+  const { data: { user }, error } = await supabase.auth.getUser(token);
+  if (error || !user) return c.json({ error: { code: "INVALID_TOKEN", message: "Token tidak valid. Silakan masuk kembali." } }, 401);
+  const admin = getAdminClient();
+  const { data: memberships } = await admin.from("organization_users").select("organization_id, is_platform_admin, roles(code), organizations(id, name, slug)").eq("user_id", user.id).eq("status", "ACTIVE");
+  const { data: profile } = await admin.from("users").select("id, email, full_name, status").eq("email", user.email ?? "").maybeSingle();
+  return c.json({
+    data: {
+      user: {
+        id: user.id,
+        email: user.email,
+        full_name: profile?.full_name ?? user.user_metadata?.full_name ?? null,
+        status: profile?.status ?? "ACTIVE"
+      },
+      organizations: (memberships ?? []).map((m) => ({
+        id: m.organizations?.id ?? m.organization_id,
+        name: m.organizations?.name,
+        slug: m.organizations?.slug,
+        role: m.roles?.code ?? null,
+        is_platform_admin: !!m.is_platform_admin
+      }))
+    }
+  });
+});
+authRoutes.post("/refresh", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const refreshToken = body.refresh_token;
+  if (!refreshToken) return c.json({ error: { code: "VALIDATION_ERROR", message: "Refresh token wajib diisi." } }, 422);
+  const supabase = getUserClient("");
+  const { data, error } = await supabase.auth.refreshSession({ refresh_token: refreshToken });
+  if (error || !data.session) {
+    return c.json({ error: { code: "REFRESH_FAILED", message: "Sesi tidak dapat diperbarui. Silakan masuk kembali." } }, 401);
+  }
+  return c.json({ data: { session: data.session } });
+});
 var auth_default = authRoutes;
 
 // src/config.ts
@@ -29435,6 +29502,25 @@ var organizations_default = orgRoutes;
 
 // src/routes/partners.ts
 init_src();
+
+// src/lib/pagination.ts
+function parsePagination(url) {
+  const params = new URL(url, "http://localhost").searchParams;
+  const page = Math.max(1, Number(params.get("page") ?? 1) || 1);
+  const perPageRaw = Number(params.get("per_page") ?? 20) || 20;
+  const perPage = Math.min(100, Math.max(1, perPageRaw));
+  return { page, perPage, from: (page - 1) * perPage, to: (page - 1) * perPage + perPage - 1 };
+}
+function buildPageMeta(page, perPage, total) {
+  return {
+    page,
+    per_page: perPage,
+    total,
+    total_pages: Math.max(1, Math.ceil(total / perPage))
+  };
+}
+
+// src/routes/partners.ts
 var partnerRoutes = new Hono2();
 partnerRoutes.use("*", authMiddleware, requireOrg);
 partnerRoutes.get("/", async (c) => {
@@ -29445,16 +29531,17 @@ partnerRoutes.get("/", async (c) => {
   if (isPartnerRole && !ctx.partnerId) {
     return c.json({ error: { code: "PARTNER_INACTIVE", message: "Anda belum menjadi mitra aktif." } }, 403);
   }
-  let q = getAdminClient().from("partners").select("*").eq("organization_id", ctx.orgId).is("deleted_at", null).order("created_at", { ascending: false });
+  const { page, perPage, from, to } = parsePagination(c.req.url);
+  let q = getAdminClient().from("partners").select("*", { count: "exact" }).eq("organization_id", ctx.orgId).is("deleted_at", null).order("created_at", { ascending: false }).range(from, to);
   if (isPartnerRole) {
     q = q.eq("id", ctx.partnerId);
   } else if (role === "pendamping" && !status) {
     q = q.eq("status", "ACTIVE");
   }
   if (status) q = q.eq("status", status);
-  const { data, error } = await q;
+  const { data, count, error } = await q;
   if (error) return c.json({ error: { code: "PARTNER_LIST_FAILED", message: "Gagal memuat mitra: " + error.message } }, 500);
-  return c.json({ data: data ?? [] });
+  return c.json({ data: data ?? [], meta: buildPageMeta(page, perPage, count ?? 0) });
 });
 partnerRoutes.get("/:id", async (c) => {
   const ctx = c.get("ctx");
@@ -29600,6 +29687,59 @@ partnerRoutes.post("/:id/suspend", requirePermission("partners.suspend"), async 
   await admin.from("partners").update({ status: "SUSPENDED" }).eq("id", id);
   return c.json({ data: { id, status: "SUSPENDED" } });
 });
+async function guardPartnerSelfOrAdmin(ctx, partnerId) {
+  if (ctx.isPlatformAdmin) return true;
+  const role = ctx.roleCodes[0];
+  if (role === "organization_admin" || role === "manager" || role === "admin") return true;
+  if ((role === "partner" || role === "pendamping") && ctx.partnerId === partnerId) return true;
+  return false;
+}
+partnerRoutes.get("/:id/agreements", async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: p } = await admin.from("partners").select("id").eq("id", id).eq("organization_id", ctx.orgId).is("deleted_at", null).maybeSingle();
+  if (!p) return c.json({ error: { code: "NOT_FOUND", message: "Mitra tidak ditemukan." } }, 404);
+  if (!await guardPartnerSelfOrAdmin(ctx, id)) {
+    return c.json({ error: { code: "FORBIDDEN", message: "Anda tidak memiliki akses ke data mitra ini." } }, 403);
+  }
+  const { data, error } = await admin.from("partner_agreements").select("*").eq("partner_id", id).eq("organization_id", ctx.orgId).order("created_at", { ascending: false });
+  if (error) return c.json({ error: { code: "AGR_LIST_FAILED", message: "Gagal memuat agreement: " + error.message } }, 500);
+  return c.json({ data: data ?? [] });
+});
+partnerRoutes.get("/:id/trainings", async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: p } = await admin.from("partners").select("id").eq("id", id).eq("organization_id", ctx.orgId).is("deleted_at", null).maybeSingle();
+  if (!p) return c.json({ error: { code: "NOT_FOUND", message: "Mitra tidak ditemukan." } }, 404);
+  if (!await guardPartnerSelfOrAdmin(ctx, id)) {
+    return c.json({ error: { code: "FORBIDDEN", message: "Anda tidak memiliki akses ke data mitra ini." } }, 403);
+  }
+  const { data, error } = await admin.from("partner_trainings").select("*").eq("partner_id", id).eq("organization_id", ctx.orgId).order("module", { ascending: true });
+  if (error) return c.json({ error: { code: "TRAINING_LIST_FAILED", message: "Gagal memuat training: " + error.message } }, 500);
+  return c.json({ data: data ?? [] });
+});
+partnerRoutes.post("/:id/trainings/:module/complete", async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const module = c.req.param("module");
+  const admin = getAdminClient();
+  const { data: p } = await admin.from("partners").select("id").eq("id", id).eq("organization_id", ctx.orgId).is("deleted_at", null).maybeSingle();
+  if (!p) return c.json({ error: { code: "NOT_FOUND", message: "Mitra tidak ditemukan." } }, 404);
+  if (!await guardPartnerSelfOrAdmin(ctx, id)) {
+    return c.json({ error: { code: "FORBIDDEN", message: "Anda tidak memiliki akses ke data mitra ini." } }, 403);
+  }
+  const { data, error } = await admin.from("partner_trainings").upsert({
+    organization_id: ctx.orgId,
+    partner_id: id,
+    module,
+    completed: true,
+    completed_at: (/* @__PURE__ */ new Date()).toISOString()
+  }, { onConflict: "partner_id,module" }).select("*").single();
+  if (error) return c.json({ error: { code: "TRAINING_COMPLETE_FAILED", message: "Gagal menandai modul selesai: " + error.message } }, 500);
+  return c.json({ data }, 201);
+});
 var partners_default = partnerRoutes;
 
 // src/routes/umkms.ts
@@ -29670,14 +29810,15 @@ umkmRoutes.get("/", async (c) => {
   if (!seesAll && !ctx.partnerId) {
     return c.json({ error: { code: "FORBIDDEN", message: "Anda tidak memiliki izin untuk melihat daftar UMKM." } }, 403);
   }
-  let q = getAdminClient().from("umkms").select("*").eq("organization_id", ctx.orgId).is("deleted_at", null).order("created_at", { ascending: false });
+  const { page, perPage, from, to } = parsePagination(c.req.url);
+  let q = getAdminClient().from("umkms").select("*", { count: "exact" }).eq("organization_id", ctx.orgId).is("deleted_at", null).order("created_at", { ascending: false }).range(from, to);
   if (!seesAll) q = q.eq("owner_partner_id", ctx.partnerId);
   else if (partner_id) q = q.eq("owner_partner_id", partner_id);
   if (search) q = q.ilike("nama_usaha", `%${search}%`);
   if (status) q = q.eq("relationship_status", status);
-  const { data, error } = await q;
+  const { data, count, error } = await q;
   if (error) return c.json({ error: { code: "UMKM_LIST_FAILED", message: "Gagal memuat UMKM: " + error.message } }, 500);
-  return c.json({ data: data ?? [] });
+  return c.json({ data: data ?? [], meta: buildPageMeta(page, perPage, count ?? 0) });
 });
 umkmRoutes.get("/:id", async (c) => {
   const ctx = c.get("ctx");
@@ -29808,6 +29949,52 @@ umkmRoutes.post("/:id/assessment", async (c) => {
     await admin.from("umkms").update({ relationship_status: "ASSESSMENT", next_best_action: { recommended_needs: recommended } }).eq("id", umkmId);
   }
   return c.json({ data, recommended }, 201);
+});
+umkmRoutes.get("/:id/assessment", async (c) => {
+  const ctx = c.get("ctx");
+  const umkmId = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: umkm } = await admin.from("umkms").select("id, owner_partner_id").eq("id", umkmId).eq("organization_id", ctx.orgId).is("deleted_at", null).maybeSingle();
+  if (!umkm) return c.json({ error: { code: "NOT_FOUND", message: "UMKM tidak ditemukan." } }, 404);
+  const role = ctx.roleCodes[0];
+  const seesAll = ctx.isPlatformAdmin || role === "organization_admin" || role === "manager" || role === "admin" || role === "pendamping";
+  if (!seesAll && umkm.owner_partner_id !== ctx.partnerId) {
+    return c.json({ error: { code: "FORBIDDEN", message: "Anda tidak memiliki akses ke UMKM ini." } }, 403);
+  }
+  const { data, error } = await admin.from("umkm_assessments").select("*").eq("umkm_id", umkmId).order("created_at", { ascending: false }).limit(20);
+  if (error) return c.json({ error: { code: "ASSESSMENT_LIST_FAILED", message: "Gagal memuat assessment: " + error.message } }, 500);
+  return c.json({ data: data ?? [], meta: { latest: data?.[0] ?? null } });
+});
+umkmRoutes.get("/:id/timeline", async (c) => {
+  const ctx = c.get("ctx");
+  const umkmId = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: umkm } = await admin.from("umkms").select("id, owner_partner_id").eq("id", umkmId).eq("organization_id", ctx.orgId).is("deleted_at", null).maybeSingle();
+  if (!umkm) return c.json({ error: { code: "NOT_FOUND", message: "UMKM tidak ditemukan." } }, 404);
+  const role = ctx.roleCodes[0];
+  const seesAll = ctx.isPlatformAdmin || role === "organization_admin" || role === "manager" || role === "admin" || role === "pendamping";
+  if (!seesAll && umkm.owner_partner_id !== ctx.partnerId) {
+    return c.json({ error: { code: "FORBIDDEN", message: "Anda tidak memiliki akses ke UMKM ini." } }, 403);
+  }
+  const [activities, audits] = await Promise.all([
+    admin.from("activity_logs").select("created_at, action, actor_id, payload").eq("organization_id", ctx.orgId).eq("entity_type", "umkm").eq("entity_id", umkmId).order("created_at", { ascending: false }).limit(50),
+    admin.from("audit_logs").select("created_at, action, user_id, old_value, new_value").eq("organization_id", ctx.orgId).eq("entity_type", "umkm").eq("entity_id", umkmId).order("created_at", { ascending: false }).limit(50)
+  ]);
+  const items = [
+    ...(activities.data ?? []).map((a) => ({ source: "activity", at: a.created_at, action: a.action, actor_id: a.actor_id, detail: a.payload })),
+    ...(audits.data ?? []).map((a) => ({ source: "audit", at: a.created_at, action: a.action, actor_id: a.user_id, detail: a.new_value ?? a.old_value }))
+  ].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+  return c.json({ data: items });
+});
+umkmRoutes.get("/:id/ownership-history", requirePermission("umkms.delete"), async (c) => {
+  const ctx = c.get("ctx");
+  const umkmId = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: umkm } = await admin.from("umkms").select("id").eq("id", umkmId).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!umkm) return c.json({ error: { code: "NOT_FOUND", message: "UMKM tidak ditemukan." } }, 404);
+  const { data, error } = await admin.from("audit_logs").select("created_at, action, user_id, old_value, new_value").eq("organization_id", ctx.orgId).eq("entity_type", "umkm").eq("entity_id", umkmId).in("action", ["ownership.claim", "ownership.change"]).order("created_at", { ascending: false });
+  if (error) return c.json({ error: { code: "OWNERSHIP_HISTORY_FAILED", message: "Gagal memuat histori kepemilikan: " + error.message } }, 500);
+  return c.json({ data: data ?? [] });
 });
 umkmRoutes.post("/:id/ownership/transfer", requirePermission("umkms.delete"), async (c) => {
   const ctx = c.get("ctx");
@@ -29947,8 +30134,9 @@ srRoutes.get("/", async (c) => {
   const ctx = c.get("ctx");
   const { status, partner_id, umkm_id } = c.req.query();
   const admin = getAdminClient();
-  let q = admin.from("service_requests").select("*, umkms(nama_usaha, nama_pemilik, whatsapp), partners(full_name, email), service_request_items(id, service_id, nama_layanan, price_snapshot, status)").eq("organization_id", ctx.orgId).order("submitted_at", { ascending: false });
+  let q = admin.from("service_requests").select("*, umkms(nama_usaha, nama_pemilik, whatsapp), partners(full_name, email), service_request_items(id, service_id, nama_layanan, price_snapshot, status)", { count: "exact" }).eq("organization_id", ctx.orgId).order("submitted_at", { ascending: false });
   const role = ctx.roleCodes[0];
+  const { page, perPage, from, to } = parsePagination(c.req.url);
   if (role === "partner" && ctx.partnerId) {
     q = q.eq("partner_id", ctx.partnerId);
   } else if (partner_id) {
@@ -29956,9 +30144,9 @@ srRoutes.get("/", async (c) => {
   }
   if (umkm_id) q = q.eq("umkm_id", umkm_id);
   if (status) q = q.eq("status", status);
-  const { data, error } = await q;
+  const { data, count, error } = await q.range(from, to);
   if (error) return c.json({ error: { code: "SR_LIST_FAILED", message: "Gagal memuat request: " + error.message } }, 500);
-  return c.json({ data: data ?? [] });
+  return c.json({ data: data ?? [], meta: buildPageMeta(page, perPage, count ?? 0) });
 });
 srRoutes.get("/:id", async (c) => {
   const ctx = c.get("ctx");
@@ -30209,13 +30397,14 @@ commissionRoutes.use("*", authMiddleware, requireOrg);
 commissionRoutes.get("/", async (c) => {
   const ctx = c.get("ctx");
   const { status } = c.req.query();
-  let q = getAdminClient().from("commissions").select("*, umkms(nama_usaha)").eq("organization_id", ctx.orgId).order("created_at", { ascending: false });
+  const { page, perPage, from, to } = parsePagination(c.req.url);
+  let q = getAdminClient().from("commissions").select("*, umkms(nama_usaha)", { count: "exact" }).eq("organization_id", ctx.orgId).order("created_at", { ascending: false }).range(from, to);
   const role = ctx.roleCodes[0];
   if (role === "partner" && ctx.partnerId) q = q.eq("partner_id", ctx.partnerId);
   if (status && COMMISSION_STATUS.includes(status)) q = q.eq("status", status);
-  const { data, error } = await q;
+  const { data, count, error } = await q;
   if (error) return c.json({ error: { code: "COM_LIST_FAILED", message: "Gagal memuat komisi: " + error.message } }, 500);
-  return c.json({ data: data ?? [] });
+  return c.json({ data: data ?? [], meta: buildPageMeta(page, perPage, count ?? 0) });
 });
 commissionRoutes.get("/summary", async (c) => {
   const ctx = c.get("ctx");
@@ -30268,12 +30457,101 @@ commissionRoutes.post("/rules", requirePermission("commission_rules.manage"), as
   if (error) return c.json({ error: { code: "RULE_CREATE_FAILED", message: "Gagal membuat aturan: " + error.message } }, 500);
   return c.json({ data }, 201);
 });
+commissionRoutes.post("/rules/:id/version", requirePermission("commission_rules.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const { data: cur } = await admin.from("commission_rules").select("*").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!cur) return c.json({ error: { code: "NOT_FOUND", message: "Aturan komisi tidak ditemukan." } }, 404);
+  const nextVersion = (cur.version ?? 1) + 1;
+  const changes = {
+    price: body.price ?? cur.price,
+    commission_closing: body.commission_closing ?? cur.commission_closing,
+    commission_pendamping_fee: body.commission_pendamping_fee !== void 0 ? body.commission_pendamping_fee : cur.commission_pendamping_fee,
+    effective_date: body.effective_date ?? cur.effective_date,
+    expiry_date: body.expiry_date ?? cur.expiry_date,
+    status: body.status ?? cur.status,
+    eligibility: body.eligibility ?? cur.eligibility ?? {}
+  };
+  await admin.from("commission_rule_versions").insert({
+    commission_rule_id: id,
+    version: cur.version ?? 1,
+    price_snapshot: cur.price,
+    commission_closing_snapshot: cur.commission_closing,
+    commission_pendamping_fee_snapshot: cur.commission_pendamping_fee,
+    effective_from: cur.effective_date,
+    effective_until: changes.effective_date ?? null,
+    changed_by: ctx.userId,
+    reason: body.reason ?? null
+  });
+  const { data, error } = await admin.from("commission_rules").update({ ...changes, version: nextVersion }).eq("id", id).select("*").single();
+  if (error) return c.json({ error: { code: "RULE_VERSION_FAILED", message: "Gagal membuat versi aturan: " + error.message } }, 500);
+  return c.json({ data }, 201);
+});
 commissionRoutes.post("/:id/approve", requirePermission("commissions.approve"), async (c) => {
   const ctx = c.get("ctx");
   const id = c.req.param("id");
   const { error } = await getAdminClient().from("commissions").update({ status: "APPROVED", approved_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", id);
   if (error) return c.json({ error: { code: "APPROVE_FAILED", message: "Gagal menyetujui komisi: " + error.message } }, 500);
   return c.json({ data: { id, status: "APPROVED" } });
+});
+commissionRoutes.get("/:id", async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: com, error } = await admin.from("commissions").select("*, umkms(nama_usaha), services(name), partners(full_name, email), service_requests(id, status)").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (error || !com) return c.json({ error: { code: "NOT_FOUND", message: "Komisi tidak ditemukan." } }, 404);
+  const role = ctx.roleCodes[0];
+  const seesAll = ctx.isPlatformAdmin || role === "organization_admin" || role === "manager" || role === "admin";
+  if (!seesAll && com.partner_id !== ctx.partnerId) {
+    return c.json({ error: { code: "FORBIDDEN", message: "Anda tidak memiliki akses ke komisi ini." } }, 403);
+  }
+  return c.json({ data: com });
+});
+commissionRoutes.post("/:id/reject", requirePermission("commissions.approve"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const { data: com } = await admin.from("commissions").select("id, status, partner_id, amount, type").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!com) return c.json({ error: { code: "NOT_FOUND", message: "Komisi tidak ditemukan." } }, 404);
+  if (com.status === "PAID") return c.json({ error: { code: "INVALID_STATE", message: "Komisi yang sudah dibayar tidak dapat ditolak; gunakan reversal." } }, 422);
+  await admin.from("commissions").update({ status: "CANCELLED" }).eq("id", id);
+  await admin.from("partner_earnings").update({ status: "CANCELLED" }).eq("commission_id", id);
+  await admin.from("audit_logs").insert({
+    organization_id: ctx.orgId,
+    user_id: ctx.userId,
+    action: "commission.rejected",
+    entity_type: "commission",
+    entity_id: id,
+    old_value: { status: com.status },
+    new_value: { status: "CANCELLED", reason: body.reason ?? null }
+  });
+  return c.json({ data: { id, status: "CANCELLED" } });
+});
+commissionRoutes.post("/:id/reverse", requirePermission("commissions.reversal"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const { data: com } = await admin.from("commissions").select("id, status, partner_id, amount, type").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!com) return c.json({ error: { code: "NOT_FOUND", message: "Komisi tidak ditemukan." } }, 404);
+  if (!["PAID", "PROCESSING", "APPROVED"].includes(com.status)) {
+    return c.json({ error: { code: "INVALID_STATE", message: `Komisi berstatus '${com.status}' tidak dapat di-reverse.` } }, 422);
+  }
+  await admin.from("commissions").update({ status: "REVERSED" }).eq("id", id);
+  await admin.from("partner_earnings").update({ status: "REVERSED" }).eq("commission_id", id);
+  await admin.from("audit_logs").insert({
+    organization_id: ctx.orgId,
+    user_id: ctx.userId,
+    action: "commission.reversed",
+    entity_type: "commission",
+    entity_id: id,
+    old_value: { status: com.status, amount: com.amount },
+    new_value: { status: "REVERSED", reason: body.reason ?? null, reversed_at: (/* @__PURE__ */ new Date()).toISOString() }
+  });
+  return c.json({ data: { id, status: "REVERSED" } });
 });
 commissionRoutes.post("/:id/pay", requirePermission("commissions.pay"), async (c) => {
   const ctx = c.get("ctx");
@@ -30300,29 +30578,50 @@ var commissions_default = commissionRoutes;
 init_src();
 var pksRoutes = new Hono2();
 pksRoutes.use("*", authMiddleware, requireOrg);
+function daysUntil(expiryDate, now = Date.now()) {
+  if (!expiryDate) return null;
+  return Math.ceil((new Date(expiryDate).getTime() - now) / 864e5);
+}
 pksRoutes.get("/", async (c) => {
   const ctx = c.get("ctx");
   const { status } = c.req.query();
+  const { page, perPage, from, to } = parsePagination(c.req.url);
   const admin = getAdminClient();
-  const { data: all, error } = await admin.from("pkss").select("*, pks_parties(id, name, party_role, party_type, is_primary), pks_scope(area), pks_services(service_id, is_covered, services(name))").eq("organization_id", ctx.orgId).is("deleted_at", null).order("created_at", { ascending: false });
-  if (error) return c.json({ error: { code: "PKS_LIST_FAILED", message: "Gagal memuat PKS: " + error.message } }, 500);
-  const now = /* @__PURE__ */ new Date();
+  let countQ = admin.from("pkss").select("id, status, expiry_date", { count: "exact" }).eq("organization_id", ctx.orgId).is("deleted_at", null);
+  let dataQ = admin.from("pkss").select("*, pks_parties(id, name, party_role, party_type, is_primary), pks_scope(area), pks_services(service_id, is_covered, services(name))").eq("organization_id", ctx.orgId).is("deleted_at", null).order("created_at", { ascending: false }).range(from, to);
+  const { data: all } = await admin.from("pkss").select("status, expiry_date").eq("organization_id", ctx.orgId).is("deleted_at", null);
+  const now = Date.now();
   const list = all ?? [];
   const statuses = list.map((p) => {
     if (p.status === "ACTIVE" && p.expiry_date) {
-      const days = Math.ceil((new Date(p.expiry_date).getTime() - now.getTime()) / 864e5);
-      if (days < 0) return { ...p, status: "EXPIRED" };
-      if (days < 30) return { ...p, status: "EXPIRING_SOON" };
+      const days = daysUntil(p.expiry_date, now);
+      if (days < 0) return "EXPIRED";
+      if (days < 30) return "EXPIRING_SOON";
     }
-    return p;
+    return p.status;
   });
-  const activeCount = statuses.filter((p) => p.status === "ACTIVE").length;
-  const expiring30 = statuses.filter((p) => p.status === "EXPIRING_SOON").length;
-  const expiredCount = statuses.filter((p) => p.status === "EXPIRED").length;
-  const filtered = status ? statuses.filter((p) => p.status === status) : statuses;
+  const meta = {
+    active: statuses.filter((s) => s === "ACTIVE").length,
+    expiring_soon: statuses.filter((s) => s === "EXPIRING_SOON").length,
+    expired: statuses.filter((s) => s === "EXPIRED").length,
+    expiring_90: statuses.filter((s) => {
+      if (s !== "ACTIVE") return false;
+      const idx = statuses.indexOf(s);
+      const d = daysUntil(list[idx]?.expiry_date, now);
+      return d !== null && d >= 0 && d <= 90;
+    }).length,
+    total: list.length
+  };
+  if (status) {
+    const ids = list.map((p, i) => statuses[i] === status ? p.id : null).filter((x) => !!x);
+    countQ = countQ.in("id", ids);
+    dataQ = dataQ.in("id", ids);
+  }
+  const [countRes, dataRes] = await Promise.all([countQ, dataQ]);
+  if (dataRes.error) return c.json({ error: { code: "PKS_LIST_FAILED", message: "Gagal memuat PKS: " + dataRes.error.message } }, 500);
   return c.json({
-    data: filtered,
-    meta: { active: activeCount, expiring_soon: expiring30, expired: expiredCount, total: list.length }
+    data: dataRes.data ?? [],
+    meta: { ...buildPageMeta(page, perPage, countRes.count ?? 0), counts: meta }
   });
 });
 pksRoutes.get("/:id", async (c) => {
@@ -30345,6 +30644,16 @@ pksRoutes.patch("/:id", requirePermission("pks.manage"), async (c) => {
   for (const k of editable) {
     if (body[k] !== void 0) patch[k] = body[k];
   }
+  if (patch.status !== void 0 && patch.status !== cur.status) {
+    const next = String(patch.status);
+    if (!PKS_STATUS.includes(next)) {
+      return c.json({ error: { code: "VALIDATION_ERROR", message: `Status PKS tidak valid: ${next}.` } }, 422);
+    }
+    if (!canTransitionPks(cur.status, next)) {
+      const allowed = PKS_TRANSITIONS[cur.status] ?? [];
+      return c.json({ error: { code: "INVALID_STATUS_TRANSITION", message: `Transisi status PKS dari '${cur.status}' ke '${next}' tidak diizinkan. Status berikutnya yang sah: ${allowed.join(", ") || "tidak ada"}.` } }, 422);
+    }
+  }
   if (body.end_date !== void 0 && body.expiry_date === void 0) patch.expiry_date = body.end_date;
   if (Object.keys(patch).length === 0) return c.json({ data: { id, noop: true } });
   const { data, error } = await admin.from("pkss").update(patch).eq("id", id).select("*").single();
@@ -30356,7 +30665,7 @@ pksRoutes.patch("/:id", requirePermission("pks.manage"), async (c) => {
     entity_type: "pks",
     entity_id: id,
     action: "pks.updated",
-    payload: { fields: Object.keys(patch) }
+    payload: { fields: Object.keys(patch), old_status: cur.status }
   });
   return c.json({ data });
 });
@@ -30364,9 +30673,9 @@ pksRoutes.delete("/:id", requirePermission("pks.manage"), async (c) => {
   const ctx = c.get("ctx");
   const id = c.req.param("id");
   const admin = getAdminClient();
-  const { data: cur } = await admin.from("pkss").select("id").eq("id", id).eq("organization_id", ctx.orgId).is("deleted_at", null).maybeSingle();
+  const { data: cur } = await admin.from("pkss").select("id, status").eq("id", id).eq("organization_id", ctx.orgId).is("deleted_at", null).maybeSingle();
   if (!cur) return c.json({ error: { code: "NOT_FOUND", message: "PKS tidak ditemukan." } }, 404);
-  await admin.from("pkss").update({ deleted_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", id);
+  await admin.from("pkss").update({ deleted_at: (/* @__PURE__ */ new Date()).toISOString(), status: "TERMINATED" }).eq("id", id);
   await admin.from("activity_logs").insert({
     organization_id: ctx.orgId,
     actor_type: "user",
@@ -30374,7 +30683,7 @@ pksRoutes.delete("/:id", requirePermission("pks.manage"), async (c) => {
     entity_type: "pks",
     entity_id: id,
     action: "pks.deleted",
-    payload: { soft: true }
+    payload: { soft: true, previous_status: cur.status }
   });
   return c.json({ data: { id, deleted_at: true } });
 });
@@ -30416,15 +30725,42 @@ pksRoutes.post("/", zValidator("json", pksCreateSchema), async (c) => {
   }
   return c.json({ data }, 201);
 });
+pksRoutes.post("/:id/sign", requirePermission("pks.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: pks } = await admin.from("pkss").select("id, status, pks_number, title").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!pks) return c.json({ error: { code: "NOT_FOUND", message: "PKS tidak ditemukan." } }, 404);
+  if (!canTransitionPks(pks.status, "SIGNED")) {
+    return c.json({ error: { code: "INVALID_STATUS_TRANSITION", message: `PKS berstatus '${pks.status}' belum dapat ditandatangani.` } }, 422);
+  }
+  await admin.from("pkss").update({
+    status: "SIGNED",
+    signed_date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)
+  }).eq("id", id);
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "user",
+    actor_id: ctx.userId,
+    entity_type: "pks",
+    entity_id: id,
+    action: "pks.signed",
+    payload: { pks_number: pks.pks_number, title: pks.title, previous_status: pks.status }
+  });
+  return c.json({ data: { id, status: "SIGNED" } });
+});
 pksRoutes.post("/:id/activate", requirePermission("pks.manage"), async (c) => {
   const ctx = c.get("ctx");
   const id = c.req.param("id");
   const admin = getAdminClient();
-  const { data: pks } = await admin.from("pkss").select("pks_number, title").eq("id", id).eq("organization_id", ctx.orgId).single();
+  const { data: pks } = await admin.from("pkss").select("id, status, pks_number, title, signed_date").eq("id", id).eq("organization_id", ctx.orgId).single();
   if (!pks) return c.json({ error: { code: "NOT_FOUND", message: "PKS tidak ditemukan." } }, 404);
+  if (!canTransitionPks(pks.status, "ACTIVE")) {
+    return c.json({ error: { code: "INVALID_STATUS_TRANSITION", message: `PKS berstatus '${pks.status}' belum dapat diaktifkan. Tandatangani terlebih dahulu.` } }, 422);
+  }
   await admin.from("pkss").update({
     status: "ACTIVE",
-    signed_date: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+    signed_date: pks.signed_date ?? (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
     decided_at: (/* @__PURE__ */ new Date()).toISOString()
   }).eq("id", id);
   await admin.from("activity_logs").insert({
@@ -30434,9 +30770,31 @@ pksRoutes.post("/:id/activate", requirePermission("pks.manage"), async (c) => {
     entity_type: "pks",
     entity_id: id,
     action: "pks.activated",
-    payload: { pks_number: pks.pks_number, title: pks.title }
+    payload: { pks_number: pks.pks_number, title: pks.title, previous_status: pks.status }
   });
   return c.json({ data: { id, status: "ACTIVE" } });
+});
+pksRoutes.post("/:id/terminate", requirePermission("pks.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const { data: pks } = await admin.from("pkss").select("id, status, pks_number, title").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!pks) return c.json({ error: { code: "NOT_FOUND", message: "PKS tidak ditemukan." } }, 404);
+  if (!canTransitionPks(pks.status, "TERMINATED")) {
+    return c.json({ error: { code: "INVALID_STATUS_TRANSITION", message: `PKS berstatus '${pks.status}' tidak dapat dihentikan.` } }, 422);
+  }
+  await admin.from("pkss").update({ status: "TERMINATED", decided_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", id);
+  await admin.from("audit_logs").insert({
+    organization_id: ctx.orgId,
+    user_id: ctx.userId,
+    action: "pks.terminated",
+    entity_type: "pks",
+    entity_id: id,
+    old_value: { status: pks.status },
+    new_value: { reason: body.reason ?? null, terminated_at: (/* @__PURE__ */ new Date()).toISOString() }
+  });
+  return c.json({ data: { id, status: "TERMINATED" } });
 });
 pksRoutes.post("/:id/renew", requirePermission("pks.manage"), async (c) => {
   const ctx = c.get("ctx");
@@ -30472,6 +30830,104 @@ pksRoutes.post("/:id/renew", requirePermission("pks.manage"), async (c) => {
   });
   return c.json({ data: { id, status: "ACTIVE", expiry_date: newEndDate } });
 });
+pksRoutes.post("/:id/parties", requirePermission("pks.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const { data: pks } = await admin.from("pkss").select("id").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!pks) return c.json({ error: { code: "NOT_FOUND", message: "PKS tidak ditemukan." } }, 404);
+  if (!body.name) return c.json({ error: { code: "VALIDATION_ERROR", message: "Nama pihak wajib diisi." } }, 422);
+  const { data, error } = await admin.from("pks_parties").insert({
+    pks_id: id,
+    party_role: body.party_role ?? "counterparty",
+    party_type: body.party_type ?? "partner",
+    partner_id: body.partner_id ?? null,
+    organization_id: body.organization_id ?? ctx.orgId,
+    name: body.name,
+    pic: body.pic ?? null,
+    is_primary: !!body.is_primary
+  }).select("*").single();
+  if (error) return c.json({ error: { code: "PARTY_CREATE_FAILED", message: "Gagal menambah pihak: " + error.message } }, 500);
+  return c.json({ data }, 201);
+});
+pksRoutes.post("/:id/scope", requirePermission("pks.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const { data: pks } = await admin.from("pkss").select("id").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!pks) return c.json({ error: { code: "NOT_FOUND", message: "PKS tidak ditemukan." } }, 404);
+  if (!body.area) return c.json({ error: { code: "VALIDATION_ERROR", message: "Area wajib diisi." } }, 422);
+  const { data, error } = await admin.from("pks_scope").insert({
+    pks_id: id,
+    area: body.area,
+    display_order: body.display_order ?? 0
+  }).select("*").single();
+  if (error) return c.json({ error: { code: "SCOPE_CREATE_FAILED", message: "Gagal menambah area: " + error.message } }, 500);
+  return c.json({ data }, 201);
+});
+pksRoutes.post("/:id/services", requirePermission("pks.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const { data: pks } = await admin.from("pkss").select("id").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!pks) return c.json({ error: { code: "NOT_FOUND", message: "PKS tidak ditemukan." } }, 404);
+  if (!body.service_id) return c.json({ error: { code: "VALIDATION_ERROR", message: "Layanan wajib dipilih." } }, 422);
+  const { data, error } = await admin.from("pks_services").insert({
+    pks_id: id,
+    service_id: body.service_id,
+    commission_rule_id: body.commission_rule_id ?? null,
+    is_covered: body.is_covered ?? true
+  }).select("*").single();
+  if (error) return c.json({ error: { code: "PKS_SVC_CREATE_FAILED", message: "Gagal menambah layanan ke PKS: " + error.message } }, 500);
+  return c.json({ data }, 201);
+});
+pksRoutes.get("/expiring", requirePermission("reports.view"), async (c) => {
+  const ctx = c.get("ctx");
+  const admin = getAdminClient();
+  const { data: rows, error } = await admin.from("pkss").select("id, pks_number, title, status, end_date, expiry_date").eq("organization_id", ctx.orgId).in("status", ["ACTIVE", "EXPIRING_SOON"]).is("deleted_at", null).not("expiry_date", "is", null);
+  if (error) return c.json({ error: { code: "PKS_EXPIRING_FAILED", message: "Gagal memuat PKS mendekati expiry: " + error.message } }, 500);
+  const now = Date.now();
+  const items = (rows ?? []).map((p) => {
+    const days = daysUntil(p.expiry_date ?? p.end_date, now);
+    if (days === null || days < 0) return null;
+    const windows = PKS_EXPIRY_WINDOWS.filter((w) => days <= w).map((w) => ({ window: w, urgent: w === 30 }));
+    if (windows.length === 0) return null;
+    return { ...p, days_until_expiry: days, windows };
+  }).filter((x) => !!x).sort((a, b) => a.days_until_expiry - b.days_until_expiry);
+  return c.json({ data: items });
+});
+pksRoutes.get("/dashboard", requirePermission("reports.view"), async (c) => {
+  const ctx = c.get("ctx");
+  const admin = getAdminClient();
+  const { data: rows, error } = await admin.from("pkss").select("status, expiry_date").eq("organization_id", ctx.orgId).is("deleted_at", null);
+  if (error) return c.json({ error: { code: "PKS_DASH_FAILED", message: "Gagal memuat dashboard PKS: " + error.message } }, 500);
+  const now = Date.now();
+  const list = rows ?? [];
+  const derived = list.map((p) => {
+    if (p.status === "ACTIVE" && p.expiry_date) {
+      const days = daysUntil(p.expiry_date, now);
+      if (days !== null && days < 0) return "EXPIRED";
+      if (days !== null && days < 30) return "EXPIRING_SOON";
+    }
+    return p.status;
+  });
+  return c.json({
+    data: {
+      active: derived.filter((s) => s === "ACTIVE").length,
+      expiring_90: derived.filter((s, i) => s === "ACTIVE" && inWindow(list[i]?.expiry_date, now, 90)).length,
+      expiring_30: derived.filter((s) => s === "EXPIRING_SOON").length,
+      expired: derived.filter((s) => s === "EXPIRED" || s === "TERMINATED").length,
+      total: list.length
+    }
+  });
+});
+function inWindow(expiryDate, now, days) {
+  const d = daysUntil(expiryDate, now);
+  return d !== null && d >= 0 && d <= days;
+}
 var pks_default = pksRoutes;
 
 // src/routes/followUps.ts
@@ -30481,14 +30937,17 @@ followUpRoutes.use("*", authMiddleware, requireOrg);
 followUpRoutes.get("/", async (c) => {
   const ctx = c.get("ctx");
   const { status, type, partner_id } = c.req.query();
+  const { page, perPage, from, to } = parsePagination(c.req.url);
   const admin = getAdminClient();
-  let q = admin.from("follow_ups").select("*, umkms(nama_usaha)").eq("organization_id", ctx.orgId).order("scheduled_at", { ascending: true });
+  let q = admin.from("follow_ups").select("*, umkms(nama_usaha)", { count: "exact" }).eq("organization_id", ctx.orgId).order("scheduled_at", { ascending: true }).range(from, to);
+  const role = ctx.roleCodes[0];
+  if ((role === "partner" || role === "pendamping") && ctx.partnerId) q = q.eq("partner_id", ctx.partnerId);
   if (status && FOLLOW_UP_STATUS.includes(status)) q = q.eq("status", status);
   if (type && FOLLOW_UP_TYPES.includes(type)) q = q.eq("type", type);
   if (partner_id) q = q.eq("partner_id", partner_id);
-  const { data, error } = await q;
+  const { data, count, error } = await q;
   if (error) return c.json({ error: { code: "FU_LIST_FAILED", message: "Gagal memuat follow-up: " + error.message } }, 500);
-  return c.json({ data: data ?? [] });
+  return c.json({ data: data ?? [], meta: buildPageMeta(page, perPage, count ?? 0) });
 });
 followUpRoutes.get("/dashboard", async (c) => {
   const ctx = c.get("ctx");
@@ -30628,6 +31087,30 @@ var notifications_default = notifRoutes;
 var docRoutes = new Hono2();
 docRoutes.use("*", authMiddleware, requireOrg);
 var DOC_STATUS = ["UPLOADED", "UNDER_REVIEW", "VERIFIED", "REJECTED", "NEED_REVISION"];
+var UPLOAD_BUCKET = "documents";
+docRoutes.post("/presign", async (c) => {
+  const ctx = c.get("ctx");
+  const body = await c.req.json().catch(() => ({}));
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (!name) return c.json({ error: { code: "VALIDATION_ERROR", message: "Nama dokumen wajib diisi." } }, 422);
+  const safeName = name.replace(/[^\w.\- ]+/g, "_").slice(0, 120) || "dokumen";
+  const ext = safeName.includes(".") ? safeName.split(".").pop() : "bin";
+  const storagePath = `${ctx.orgId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const admin = getAdminClient();
+  const { data, error } = await admin.storage.from(UPLOAD_BUCKET).createSignedUploadUrl(storagePath);
+  if (error || !data) {
+    return c.json({ error: { code: "PRESIGN_FAILED", message: "Gagal membuat URL upload: " + (error?.message ?? "bucket tidak tersedia") } }, 500);
+  }
+  return c.json({
+    data: {
+      bucket: UPLOAD_BUCKET,
+      storage_path: storagePath,
+      token: data.token,
+      signed_url: `${data.signedUrl ?? ""}`,
+      path: data.path
+    }
+  }, 201);
+});
 docRoutes.get("/", async (c) => {
   const ctx = c.get("ctx");
   const { umkm_id, status } = c.req.query();
@@ -31147,6 +31630,150 @@ activityLogRoutes.get("/", async (c) => {
 });
 var activityLogs_default = activityLogRoutes;
 
+// src/routes/pipeline.ts
+var pipelineRoutes = new Hono2();
+pipelineRoutes.use("*", authMiddleware, requireOrg);
+pipelineRoutes.get("/", requirePermission("reports.view"), async (c) => {
+  const ctx = c.get("ctx");
+  const admin = getAdminClient();
+  const [umkms, srs] = await Promise.all([
+    admin.from("umkms").select("relationship_status").eq("organization_id", ctx.orgId).is("deleted_at", null),
+    admin.from("service_requests").select("status").eq("organization_id", ctx.orgId).is("deleted_at", null)
+  ]);
+  const umkmList = umkms.data ?? [];
+  const srList = srs.data ?? [];
+  const funnel = {
+    lead: umkmList.filter((u) => u.relationship_status === "PROSPECT").length,
+    contacted: umkmList.filter((u) => u.relationship_status === "CONTACTED").length,
+    assessment: umkmList.filter((u) => u.relationship_status === "ASSESSMENT").length,
+    processing: srList.filter((s) => ["SUBMITTED", "VERIFICATION", "WAITING_DOCUMENT", "ASSIGNED", "IN_PROGRESS", "WAITING_CUSTOMER"].includes(s.status)).length,
+    completed: srList.filter((s) => ["COMPLETED", "CLOSED", "COMMISSION_GENERATED", "COMMISSION_PAID"].includes(s.status)).length
+  };
+  return c.json({ data: funnel });
+});
+var pipeline_default = pipelineRoutes;
+
+// src/routes/auditLogs.ts
+var auditLogRoutes = new Hono2();
+auditLogRoutes.use("*", authMiddleware, requireOrg);
+auditLogRoutes.get("/", requirePermission("audit.view"), async (c) => {
+  const ctx = c.get("ctx");
+  const { entity_type, entity_id, action, user_id } = c.req.query();
+  const { page, perPage, from, to } = parsePagination(c.req.url);
+  const admin = getAdminClient();
+  let q = admin.from("audit_logs").select("*", { count: "exact" }).eq("organization_id", ctx.orgId).order("created_at", { ascending: false }).range(from, to);
+  const role = ctx.roleCodes[0];
+  if (role === "manager" || role === "admin") q = q.eq("user_id", ctx.userId);
+  if (entity_type) q = q.eq("entity_type", entity_type);
+  if (entity_id) q = q.eq("entity_id", entity_id);
+  if (action) q = q.eq("action", action);
+  if (user_id) q = q.eq("user_id", user_id);
+  const { data, count, error } = await q;
+  if (error) return c.json({ error: { code: "AUDIT_LIST_FAILED", message: "Gagal memuat audit log: " + error.message } }, 500);
+  return c.json({ data: data ?? [], meta: buildPageMeta(page, perPage, count ?? 0) });
+});
+var auditLogs_default = auditLogRoutes;
+
+// src/routes/paymentBatches.ts
+var paymentBatchRoutes = new Hono2();
+paymentBatchRoutes.use("*", authMiddleware, requireOrg);
+paymentBatchRoutes.get("/", requirePermission("payments.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const { data, error } = await getAdminClient().from("payment_batches").select("*, commission_payments(count)").eq("organization_id", ctx.orgId).order("created_at", { ascending: false });
+  if (error) return c.json({ error: { code: "BATCH_LIST_FAILED", message: "Gagal memuat batch pembayaran: " + error.message } }, 500);
+  return c.json({ data: data ?? [] });
+});
+paymentBatchRoutes.get("/:id", requirePermission("payments.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: batch, error } = await admin.from("payment_batches").select("*, commission_payments(*, commissions(id, type, amount, status, partner_id, umkms(nama_usaha)))").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (error || !batch) return c.json({ error: { code: "NOT_FOUND", message: "Batch pembayaran tidak ditemukan." } }, 404);
+  return c.json({ data: batch });
+});
+paymentBatchRoutes.post("/", requirePermission("payments.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const body = await c.req.json().catch(() => ({}));
+  const commissionIds = Array.isArray(body.commission_ids) ? body.commission_ids : [];
+  if (commissionIds.length === 0) return c.json({ error: { code: "VALIDATION_ERROR", message: "Pilih minimal satu komisi untuk batch." } }, 422);
+  const admin = getAdminClient();
+  const { data: coms } = await admin.from("commissions").select("id, amount, partner_id, status").eq("organization_id", ctx.orgId).eq("status", "APPROVED").in("id", commissionIds);
+  const eligible = coms ?? [];
+  if (eligible.length === 0) return c.json({ error: { code: "NO_ELIGIBLE", message: "Tidak ada komisi berstatus APPROVED untuk dibayar." } }, 422);
+  const seq = (await admin.from("payment_batches").select("batch_number").eq("organization_id", ctx.orgId)).data ?? [];
+  const batchNumber = `BATCH-${(seq.length + 1).toString().padStart(4, "0")}`;
+  const totalAmount = eligible.reduce((a, com) => a + Number(com.amount), 0);
+  const { data: batch, error } = await admin.from("payment_batches").insert({
+    organization_id: ctx.orgId,
+    name: body.name ?? `Batch pembayaran #${seq.length + 1}`,
+    batch_number: batchNumber,
+    status: "DRAFT",
+    total_amount: totalAmount,
+    created_by: ctx.userId
+  }).select("*").single();
+  if (error || !batch) return c.json({ error: { code: "BATCH_CREATE_FAILED", message: "Gagal membuat batch: " + (error?.message ?? "unknown") } }, 500);
+  await admin.from("commission_payments").insert(
+    eligible.map((com) => ({
+      commission_id: com.id,
+      payment_batch_id: batch.id,
+      partner_id: com.partner_id,
+      amount: com.amount,
+      status: "PENDING"
+    }))
+  );
+  await admin.from("commissions").update({ status: "PROCESSING" }).in("id", eligible.map((com) => com.id));
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "user",
+    actor_id: ctx.userId,
+    entity_type: "payment_batch",
+    entity_id: batch.id,
+    action: "payment_batch.created",
+    payload: { batch_number: batchNumber, commission_count: eligible.length, total_amount: totalAmount }
+  });
+  return c.json({ data: batch, meta: { commissions: eligible.length, skipped: commissionIds.length - eligible.length } }, 201);
+});
+paymentBatchRoutes.post("/:id/approve", requirePermission("payments.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: batch } = await admin.from("payment_batches").select("id, status").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!batch) return c.json({ error: { code: "NOT_FOUND", message: "Batch pembayaran tidak ditemukan." } }, 404);
+  if (batch.status !== "DRAFT") return c.json({ error: { code: "INVALID_STATE", message: `Batch berstatus '${batch.status}' tidak dapat disetujui.` } }, 422);
+  await admin.from("payment_batches").update({ status: "PROCESSING" }).eq("id", id);
+  await admin.from("commission_payments").update({ status: "PROCESSING", approved_by: ctx.userId }).eq("payment_batch_id", id);
+  return c.json({ data: { id, status: "PROCESSING" } });
+});
+paymentBatchRoutes.post("/:id/pay", requirePermission("commissions.pay"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+  const { data: batch } = await admin.from("payment_batches").select("id, status, total_amount").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!batch) return c.json({ error: { code: "NOT_FOUND", message: "Batch pembayaran tidak ditemukan." } }, 404);
+  if (batch.status !== "PROCESSING") return c.json({ error: { code: "INVALID_STATE", message: `Batch berstatus '${batch.status}' belum dapat dibayar. Setujui batch terlebih dahulu.` } }, 422);
+  const paidAt = (/* @__PURE__ */ new Date()).toISOString();
+  await admin.from("payment_batches").update({ status: "PAID", paid_at: paidAt }).eq("id", id);
+  await admin.from("commission_payments").update({ status: "PAID", paid_by: ctx.userId, payment_date: paidAt, payment_method: body.payment_method ?? null, reference_number: body.reference_number ?? null }).eq("payment_batch_id", id);
+  const { data: payments } = await admin.from("commission_payments").select("commission_id").eq("payment_batch_id", id);
+  const commissionIds = (payments ?? []).map((p) => p.commission_id).filter(Boolean);
+  if (commissionIds.length > 0) {
+    await admin.from("commissions").update({ status: "PAID", paid_at: paidAt }).in("id", commissionIds);
+    await admin.from("partner_earnings").update({ status: "PAID" }).in("commission_id", commissionIds);
+  }
+  await admin.from("activity_logs").insert({
+    organization_id: ctx.orgId,
+    actor_type: "user",
+    actor_id: ctx.userId,
+    entity_type: "payment_batch",
+    entity_id: id,
+    action: "payment_batch.paid",
+    payload: { commission_count: commissionIds.length, total_amount: batch.total_amount, reference_number: body.reference_number ?? null }
+  });
+  return c.json({ data: { id, status: "PAID", commissions_paid: commissionIds.length } });
+});
+var paymentBatches_default = paymentBatchRoutes;
+
 // src/index.ts
 var app = new Hono2();
 app.use("*", logger);
@@ -31167,7 +31794,7 @@ app.get(
   (c) => c.json({
     service: "mitraos",
     status: "ok",
-    endpoints: ["/api/health", "/api/auth", "/api/organizations", "/api/partners", "/api/umkms", "/api/services", "/api/service-requests", "/api/commissions", "/api/pks", "/api/follow-ups", "/api/notifications", "/api/documents", "/api/reports", "/api/dashboard", "/api/assignments", "/api/knowledge", "/api/activity-logs"]
+    endpoints: ["/api/health", "/api/auth", "/api/organizations", "/api/partners", "/api/umkms", "/api/services", "/api/service-requests", "/api/commissions", "/api/pks", "/api/follow-ups", "/api/notifications", "/api/documents", "/api/reports", "/api/dashboard", "/api/assignments", "/api/knowledge", "/api/activity-logs", "/api/pipeline", "/api/audit-logs", "/api/payment-batches"]
   })
 );
 app.route("/api/auth", auth_default);
@@ -31186,6 +31813,9 @@ app.route("/api/dashboard", dashboard_default);
 app.route("/api/assignments", assignments_default);
 app.route("/api/knowledge", knowledge_default);
 app.route("/api/activity-logs", activityLogs_default);
+app.route("/api/pipeline", pipeline_default);
+app.route("/api/audit-logs", auditLogs_default);
+app.route("/api/payment-batches", paymentBatches_default);
 var handler = app.fetch;
 
 // src/server.ts

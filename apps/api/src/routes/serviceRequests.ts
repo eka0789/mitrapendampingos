@@ -6,6 +6,7 @@ import { AppEnv } from '../types';
 import { zValidator } from '../middlewares/validate';
 import { serviceRequestSchema, ServiceRequestInput, canTransitionService, SERVICE_TRANSITIONS } from '@mitraos/shared';
 import { checkPksEligibility } from '../services/pksEligibility';
+import { parsePagination, buildPageMeta } from '../lib/pagination';
 
 const srRoutes = new Hono<AppEnv>();
 srRoutes.use('*', authMiddleware, requireOrg);
@@ -17,12 +18,13 @@ srRoutes.get('/', async (c) => {
   const admin = getAdminClient();
   let q = admin
     .from('service_requests')
-    .select('*, umkms(nama_usaha, nama_pemilik, whatsapp), partners(full_name, email), service_request_items(id, service_id, nama_layanan, price_snapshot, status)')
+    .select('*, umkms(nama_usaha, nama_pemilik, whatsapp), partners(full_name, email), service_request_items(id, service_id, nama_layanan, price_snapshot, status)', { count: 'exact' })
     .eq('organization_id', ctx.orgId)
     .order('submitted_at', { ascending: false });
 
   // If user is regular partner, restrict to own partner_id
   const role = ctx.roleCodes[0];
+  const { page, perPage, from, to } = parsePagination(c.req.url);
   if (role === 'partner' && ctx.partnerId) {
     q = q.eq('partner_id', ctx.partnerId);
   } else if (partner_id) {
@@ -32,9 +34,9 @@ srRoutes.get('/', async (c) => {
   if (umkm_id) q = q.eq('umkm_id', umkm_id);
   if (status) q = q.eq('status', status);
 
-  const { data, error } = await q;
+  const { data, count, error } = await q.range(from, to);
   if (error) return c.json({ error: { code: 'SR_LIST_FAILED', message: 'Gagal memuat request: ' + error.message } }, 500);
-  return c.json({ data: data ?? [] });
+  return c.json({ data: data ?? [], meta: buildPageMeta(page, perPage, count ?? 0) });
 });
 
 // Get detail service request with status history & assignments

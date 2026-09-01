@@ -67,6 +67,24 @@ function canTransitionService(currentStatus, nextStatus) {
   if (!allowed) return false;
   return allowed.includes(nextStatus);
 }
+var PKS_TRANSITIONS = {
+  DRAFT: ["IN_REVIEW", "TERMINATED"],
+  IN_REVIEW: ["NEGOTIATION", "READY_TO_SIGN", "DRAFT", "TERMINATED"],
+  NEGOTIATION: ["READY_TO_SIGN", "IN_REVIEW", "TERMINATED"],
+  READY_TO_SIGN: ["SIGNED", "NEGOTIATION", "TERMINATED"],
+  SIGNED: ["ACTIVE", "TERMINATED"],
+  ACTIVE: ["EXPIRING_SOON", "EXPIRED", "TERMINATED"],
+  EXPIRING_SOON: ["EXPIRED", "ACTIVE", "TERMINATED"],
+  EXPIRED: ["ACTIVE", "TERMINATED"],
+  TERMINATED: []
+};
+function canTransitionPks(currentStatus, nextStatus) {
+  if (currentStatus === nextStatus) return true;
+  const allowed = PKS_TRANSITIONS[currentStatus];
+  if (!allowed) return false;
+  return allowed.includes(nextStatus);
+}
+var PKS_EXPIRY_WINDOWS = [90, 60, 30];
 var ASSIGNMENT_STATUS = ["ASSIGNED", "ACCEPTED", "IN_PROGRESS", "COMPLETED", "REJECTED"];
 var TASK_STATUS = ["TODO", "IN_PROGRESS", "DONE"];
 var FOLLOW_UP_TYPES = [
@@ -235,7 +253,9 @@ export {
   FOLLOW_UP_TYPES,
   PARTNER_STATUS,
   PARTNER_TYPES,
+  PKS_EXPIRY_WINDOWS,
   PKS_STATUS,
+  PKS_TRANSITIONS,
   PKS_TYPES,
   ROLE_CODES,
   SERVICE_STATUS,
@@ -244,6 +264,7 @@ export {
   UMKM_RELATIONSHIP,
   assignmentProgressSchema,
   buildIdempotencyKey,
+  canTransitionPks,
   canTransitionService,
   documentUploadSchema,
   errSchema,

@@ -82,6 +82,29 @@ export function canTransitionService(currentStatus: string, nextStatus: string):
   return allowed.includes(nextStatus);
 }
 
+// PKS lifecycle transitions (docs/pks-workflow.md §5).
+export const PKS_TRANSITIONS: Record<string, string[]> = {
+  DRAFT: ['IN_REVIEW', 'TERMINATED'],
+  IN_REVIEW: ['NEGOTIATION', 'READY_TO_SIGN', 'DRAFT', 'TERMINATED'],
+  NEGOTIATION: ['READY_TO_SIGN', 'IN_REVIEW', 'TERMINATED'],
+  READY_TO_SIGN: ['SIGNED', 'NEGOTIATION', 'TERMINATED'],
+  SIGNED: ['ACTIVE', 'TERMINATED'],
+  ACTIVE: ['EXPIRING_SOON', 'EXPIRED', 'TERMINATED'],
+  EXPIRING_SOON: ['EXPIRED', 'ACTIVE', 'TERMINATED'],
+  EXPIRED: ['ACTIVE', 'TERMINATED'],
+  TERMINATED: [],
+};
+
+export function canTransitionPks(currentStatus: string, nextStatus: string): boolean {
+  if (currentStatus === nextStatus) return true;
+  const allowed = PKS_TRANSITIONS[currentStatus];
+  if (!allowed) return false;
+  return allowed.includes(nextStatus);
+}
+
+// PKS expiry reminder windows in days (docs/business-rules.md §8, pks-workflow.md §7).
+export const PKS_EXPIRY_WINDOWS = [90, 60, 30] as const;
+
 export const ASSIGNMENT_STATUS = ['ASSIGNED', 'ACCEPTED', 'IN_PROGRESS', 'COMPLETED', 'REJECTED'] as const;
 export const TASK_STATUS = ['TODO', 'IN_PROGRESS', 'DONE'] as const;
 export const FOLLOW_UP_TYPES = [

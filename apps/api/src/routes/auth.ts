@@ -32,4 +32,55 @@ authRoutes.post('/logout', async (c) => {
   return c.json({ data: { ok: true } });
 });
 
+// Active profile + organizations the user can access (api-spec §2: /api/auth/me)
+authRoutes.get('/me', async (c) => {
+  const token = (c.req.header('authorization') ?? '').replace(/^Bearer\s+/i, '').trim();
+  if (!token) return c.json({ error: { code: 'UNAUTHENTICATED', message: 'Sesi berakhir. Silakan masuk kembali.' } }, 401);
+
+  const supabase = getUserClient(token);
+  const { data: { user }, error } = await supabase.auth.getUser(token);
+  if (error || !user) return c.json({ error: { code: 'INVALID_TOKEN', message: 'Token tidak valid. Silakan masuk kembali.' } }, 401);
+
+  const admin = getAdminClient();
+  const { data: memberships } = await admin
+    .from('organization_users')
+    .select('organization_id, is_platform_admin, roles(code), organizations(id, name, slug)')
+    .eq('user_id', user.id)
+    .eq('status', 'ACTIVE');
+
+  const { data: profile } = await admin.from('users').select('id, email, full_name, status').eq('email', user.email ?? '').maybeSingle();
+
+  return c.json({
+    data: {
+      user: {
+        id: user.id,
+        email: user.email,
+        full_name: profile?.full_name ?? (user.user_metadata as Record<string, unknown> | null)?.full_name ?? null,
+        status: profile?.status ?? 'ACTIVE',
+      },
+      organizations: (memberships ?? []).map((m: any) => ({
+        id: m.organizations?.id ?? m.organization_id,
+        name: m.organizations?.name,
+        slug: m.organizations?.slug,
+        role: m.roles?.code ?? null,
+        is_platform_admin: !!m.is_platform_admin,
+      })),
+    },
+  });
+});
+
+// Refresh access token (api-spec §2: /api/auth/refresh)
+authRoutes.post('/refresh', async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const refreshToken = body.refresh_token;
+  if (!refreshToken) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Refresh token wajib diisi.' } }, 422);
+
+  const supabase = getUserClient('');
+  const { data, error } = await supabase.auth.refreshSession({ refresh_token: refreshToken });
+  if (error || !data.session) {
+    return c.json({ error: { code: 'REFRESH_FAILED', message: 'Sesi tidak dapat diperbarui. Silakan masuk kembali.' } }, 401);
+  }
+  return c.json({ data: { session: data.session } });
+});
+
 export default authRoutes;

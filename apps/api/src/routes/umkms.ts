@@ -7,6 +7,7 @@ import { AppEnv } from '../types';
 import { umkmCreateSchema, UmkmCreateInput, UMKM_RELATIONSHIP } from '@mitraos/shared';
 import { findDuplicateUmkm } from '../services/duplicateDetection';
 import { claimProvisionalOwnership, transferOwnershipForUmkm } from '../services/ownership';
+import { parsePagination, buildPageMeta } from '../lib/pagination';
 
 const umkmRoutes = new Hono<AppEnv>();
 umkmRoutes.use('*', authMiddleware, requireOrg);
@@ -21,14 +22,15 @@ umkmRoutes.get('/', async (c) => {
   if (!seesAll && !ctx.partnerId) {
     return c.json({ error: { code: 'FORBIDDEN', message: 'Anda tidak memiliki izin untuk melihat daftar UMKM.' } }, 403);
   }
-  let q = getAdminClient().from('umkms').select('*').eq('organization_id', ctx.orgId).is('deleted_at', null).order('created_at', { ascending: false });
+  const { page, perPage, from, to } = parsePagination(c.req.url);
+  let q = getAdminClient().from('umkms').select('*', { count: 'exact' }).eq('organization_id', ctx.orgId).is('deleted_at', null).order('created_at', { ascending: false }).range(from, to);
   if (!seesAll) q = q.eq('owner_partner_id', ctx.partnerId);
   else if (partner_id) q = q.eq('owner_partner_id', partner_id);
   if (search) q = q.ilike('nama_usaha', `%${search}%`);
   if (status) q = q.eq('relationship_status', status);
-  const { data, error } = await q;
+  const { data, count, error } = await q;
   if (error) return c.json({ error: { code: 'UMKM_LIST_FAILED', message: 'Gagal memuat UMKM: ' + error.message } }, 500);
-  return c.json({ data: data ?? [] });
+  return c.json({ data: data ?? [], meta: buildPageMeta(page, perPage, count ?? 0) });
 });
 
 // Get single UMKM detail (owner/admin/assigned; partner only own UMKM)
@@ -205,6 +207,75 @@ umkmRoutes.post('/:id/assessment', async (c) => {
     await admin.from('umkms').update({ relationship_status: 'ASSESSMENT', next_best_action: { recommended_needs: recommended } }).eq('id', umkmId);
   }
   return c.json({ data, recommended }, 201);
+});
+
+// Get latest assessment (+ history) for a UMKM (api-spec §6) — owner/admin/assigned
+umkmRoutes.get('/:id/assessment', async (c) => {
+  const ctx = c.get('ctx');
+  const umkmId = c.req.param('id');
+  const admin = getAdminClient();
+  const { data: umkm } = await admin.from('umkms').select('id, owner_partner_id').eq('id', umkmId).eq('organization_id', ctx.orgId).is('deleted_at', null).maybeSingle();
+  if (!umkm) return c.json({ error: { code: 'NOT_FOUND', message: 'UMKM tidak ditemukan.' } }, 404);
+  const role = ctx.roleCodes[0];
+  const seesAll = ctx.isPlatformAdmin || role === 'organization_admin' || role === 'manager' || role === 'admin' || role === 'pendamping';
+  if (!seesAll && umkm.owner_partner_id !== ctx.partnerId) {
+    return c.json({ error: { code: 'FORBIDDEN', message: 'Anda tidak memiliki akses ke UMKM ini.' } }, 403);
+  }
+
+  const { data, error } = await admin
+    .from('umkm_assessments')
+    .select('*')
+    .eq('umkm_id', umkmId)
+    .order('created_at', { ascending: false })
+    .limit(20);
+  if (error) return c.json({ error: { code: 'ASSESSMENT_LIST_FAILED', message: 'Gagal memuat assessment: ' + error.message } }, 500);
+  return c.json({ data: data ?? [], meta: { latest: data?.[0] ?? null } });
+});
+
+// UMKM timeline (api-spec §6): merged activity + audit trail, newest first.
+umkmRoutes.get('/:id/timeline', async (c) => {
+  const ctx = c.get('ctx');
+  const umkmId = c.req.param('id');
+  const admin = getAdminClient();
+  const { data: umkm } = await admin.from('umkms').select('id, owner_partner_id').eq('id', umkmId).eq('organization_id', ctx.orgId).is('deleted_at', null).maybeSingle();
+  if (!umkm) return c.json({ error: { code: 'NOT_FOUND', message: 'UMKM tidak ditemukan.' } }, 404);
+  const role = ctx.roleCodes[0];
+  const seesAll = ctx.isPlatformAdmin || role === 'organization_admin' || role === 'manager' || role === 'admin' || role === 'pendamping';
+  if (!seesAll && umkm.owner_partner_id !== ctx.partnerId) {
+    return c.json({ error: { code: 'FORBIDDEN', message: 'Anda tidak memiliki akses ke UMKM ini.' } }, 403);
+  }
+
+  const [activities, audits] = await Promise.all([
+    admin.from('activity_logs').select('created_at, action, actor_id, payload').eq('organization_id', ctx.orgId).eq('entity_type', 'umkm').eq('entity_id', umkmId).order('created_at', { ascending: false }).limit(50),
+    admin.from('audit_logs').select('created_at, action, user_id, old_value, new_value').eq('organization_id', ctx.orgId).eq('entity_type', 'umkm').eq('entity_id', umkmId).order('created_at', { ascending: false }).limit(50),
+  ]);
+
+  const items = [
+    ...((activities.data ?? []) as any[]).map((a) => ({ source: 'activity', at: a.created_at, action: a.action, actor_id: a.actor_id, detail: a.payload })),
+    ...((audits.data ?? []) as any[]).map((a) => ({ source: 'audit', at: a.created_at, action: a.action, actor_id: a.user_id, detail: a.new_value ?? a.old_value })),
+  ].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+
+  return c.json({ data: items });
+});
+
+// Ownership history for a UMKM (api-spec §6) — admin/manager only (matrix §3.3)
+umkmRoutes.get('/:id/ownership-history', requirePermission('umkms.delete'), async (c) => {
+  const ctx = c.get('ctx');
+  const umkmId = c.req.param('id');
+  const admin = getAdminClient();
+  const { data: umkm } = await admin.from('umkms').select('id').eq('id', umkmId).eq('organization_id', ctx.orgId).maybeSingle();
+  if (!umkm) return c.json({ error: { code: 'NOT_FOUND', message: 'UMKM tidak ditemukan.' } }, 404);
+
+  const { data, error } = await admin
+    .from('audit_logs')
+    .select('created_at, action, user_id, old_value, new_value')
+    .eq('organization_id', ctx.orgId)
+    .eq('entity_type', 'umkm')
+    .eq('entity_id', umkmId)
+    .in('action', ['ownership.claim', 'ownership.change'])
+    .order('created_at', { ascending: false });
+  if (error) return c.json({ error: { code: 'OWNERSHIP_HISTORY_FAILED', message: 'Gagal memuat histori kepemilikan: ' + error.message } }, 500);
+  return c.json({ data: data ?? [] });
 });
 
 // Ownership transfer (admin only — matrix §3.3: partner/pendamping cannot change ownership)

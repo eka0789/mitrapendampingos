@@ -8,6 +8,36 @@ const docRoutes = new Hono<AppEnv>();
 docRoutes.use('*', authMiddleware, requireOrg);
 
 const DOC_STATUS: Array<string | undefined> = ['UPLOADED', 'UNDER_REVIEW', 'VERIFIED', 'REJECTED', 'NEED_REVISION'];
+const UPLOAD_BUCKET = 'documents';
+
+// Presign an upload (api-spec §18): returns a signed upload URL the client
+// PUTs the file to directly; storage_path is what documents metadata expects.
+// Path is namespaced per org so buckets stay org-separated.
+docRoutes.post('/presign', async (c) => {
+  const ctx = c.get('ctx');
+  const body = await c.req.json().catch(() => ({}));
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  if (!name) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Nama dokumen wajib diisi.' } }, 422);
+
+  const safeName = name.replace(/[^\w.\- ]+/g, '_').slice(0, 120) || 'dokumen';
+  const ext = safeName.includes('.') ? safeName.split('.').pop() : 'bin';
+  const storagePath = `${ctx.orgId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+
+  const admin = getAdminClient();
+  const { data, error } = await admin.storage.from(UPLOAD_BUCKET).createSignedUploadUrl(storagePath);
+  if (error || !data) {
+    return c.json({ error: { code: 'PRESIGN_FAILED', message: 'Gagal membuat URL upload: ' + (error?.message ?? 'bucket tidak tersedia') } }, 500);
+  }
+  return c.json({
+    data: {
+      bucket: UPLOAD_BUCKET,
+      storage_path: storagePath,
+      token: data.token,
+      signed_url: `${data.signedUrl ?? ''}`,
+      path: data.path,
+    },
+  }, 201);
+});
 
 // List documents for org (partner sees theirs via RLS + filter). Filter umkm.
 docRoutes.get('/', async (c) => {

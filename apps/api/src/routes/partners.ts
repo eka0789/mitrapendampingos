@@ -4,6 +4,7 @@ import { requireOrg, requirePermission } from '../middlewares/permission';
 import { getAdminClient } from '../lib/supabase';
 import { AppEnv } from '../types';
 import { partnerPartnershipSchema, partnerProfileSchema } from '@mitraos/shared';
+import { parsePagination, buildPageMeta } from '../lib/pagination';
 
 const partnerRoutes = new Hono<AppEnv>();
 partnerRoutes.use('*', authMiddleware, requireOrg);
@@ -19,16 +20,17 @@ partnerRoutes.get('/', async (c) => {
   if (isPartnerRole && !ctx.partnerId) {
     return c.json({ error: { code: 'PARTNER_INACTIVE', message: 'Anda belum menjadi mitra aktif.' } }, 403);
   }
-  let q = getAdminClient().from('partners').select('*').eq('organization_id', ctx.orgId).is('deleted_at', null).order('created_at', { ascending: false });
+  const { page, perPage, from, to } = parsePagination(c.req.url);
+  let q = getAdminClient().from('partners').select('*', { count: 'exact' }).eq('organization_id', ctx.orgId).is('deleted_at', null).order('created_at', { ascending: false }).range(from, to);
   if (isPartnerRole) {
     q = q.eq('id', ctx.partnerId);
   } else if (role === 'pendamping' && !status) {
     q = q.eq('status', 'ACTIVE');
   }
   if (status) q = q.eq('status', status);
-  const { data, error } = await q;
+  const { data, count, error } = await q;
   if (error) return c.json({ error: { code: 'PARTNER_LIST_FAILED', message: 'Gagal memuat mitra: ' + error.message } }, 500);
-  return c.json({ data: data ?? [] });
+  return c.json({ data: data ?? [], meta: buildPageMeta(page, perPage, count ?? 0) });
 });
 
 // Get single partner detail
@@ -212,6 +214,71 @@ partnerRoutes.post('/:id/suspend', requirePermission('partners.suspend'), async 
   const admin = getAdminClient();
   await admin.from('partners').update({ status: 'SUSPENDED' }).eq('id', id);
   return c.json({ data: { id, status: 'SUSPENDED' } });
+});
+
+// --- Self-service reads: agreements & trainings (api-spec §5) ---
+
+// Guard: partner (self) or admin-side roles. Matrix §3.2: partner sees own agreements/trainings.
+type GuardContext = { orgId: string; email?: string | null; partnerId?: string | null; roleCodes: string[]; isPlatformAdmin: boolean };
+async function guardPartnerSelfOrAdmin(ctx: GuardContext, partnerId: string): Promise<boolean> {
+  if (ctx.isPlatformAdmin) return true;
+  const role = ctx.roleCodes[0];
+  if (role === 'organization_admin' || role === 'manager' || role === 'admin') return true;
+  if ((role === 'partner' || role === 'pendamping') && ctx.partnerId === partnerId) return true;
+  return false;
+}
+
+// List agreements for a partner (self/admin)
+partnerRoutes.get('/:id/agreements', async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const admin = getAdminClient();
+  const { data: p } = await admin.from('partners').select('id').eq('id', id).eq('organization_id', ctx.orgId).is('deleted_at', null).maybeSingle();
+  if (!p) return c.json({ error: { code: 'NOT_FOUND', message: 'Mitra tidak ditemukan.' } }, 404);
+  if (!(await guardPartnerSelfOrAdmin(ctx, id))) {
+    return c.json({ error: { code: 'FORBIDDEN', message: 'Anda tidak memiliki akses ke data mitra ini.' } }, 403);
+  }
+  const { data, error } = await admin.from('partner_agreements').select('*').eq('partner_id', id).eq('organization_id', ctx.orgId).order('created_at', { ascending: false });
+  if (error) return c.json({ error: { code: 'AGR_LIST_FAILED', message: 'Gagal memuat agreement: ' + error.message } }, 500);
+  return c.json({ data: data ?? [] });
+});
+
+// List training checklist for a partner (self/admin)
+partnerRoutes.get('/:id/trainings', async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const admin = getAdminClient();
+  const { data: p } = await admin.from('partners').select('id').eq('id', id).eq('organization_id', ctx.orgId).is('deleted_at', null).maybeSingle();
+  if (!p) return c.json({ error: { code: 'NOT_FOUND', message: 'Mitra tidak ditemukan.' } }, 404);
+  if (!(await guardPartnerSelfOrAdmin(ctx, id))) {
+    return c.json({ error: { code: 'FORBIDDEN', message: 'Anda tidak memiliki akses ke data mitra ini.' } }, 403);
+  }
+  const { data, error } = await admin.from('partner_trainings').select('*').eq('partner_id', id).eq('organization_id', ctx.orgId).order('module', { ascending: true });
+  if (error) return c.json({ error: { code: 'TRAINING_LIST_FAILED', message: 'Gagal memuat training: ' + error.message } }, 500);
+  return c.json({ data: data ?? [] });
+});
+
+// Mark one training module complete (partner self) — wizard "Step 4" per-module API
+partnerRoutes.post('/:id/trainings/:module/complete', async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const module = c.req.param('module');
+  const admin = getAdminClient();
+  const { data: p } = await admin.from('partners').select('id').eq('id', id).eq('organization_id', ctx.orgId).is('deleted_at', null).maybeSingle();
+  if (!p) return c.json({ error: { code: 'NOT_FOUND', message: 'Mitra tidak ditemukan.' } }, 404);
+  if (!(await guardPartnerSelfOrAdmin(ctx, id))) {
+    return c.json({ error: { code: 'FORBIDDEN', message: 'Anda tidak memiliki akses ke data mitra ini.' } }, 403);
+  }
+
+  const { data, error } = await admin.from('partner_trainings').upsert({
+    organization_id: ctx.orgId,
+    partner_id: id,
+    module,
+    completed: true,
+    completed_at: new Date().toISOString(),
+  }, { onConflict: 'partner_id,module' }).select('*').single();
+  if (error) return c.json({ error: { code: 'TRAINING_COMPLETE_FAILED', message: 'Gagal menandai modul selesai: ' + error.message } }, 500);
+  return c.json({ data }, 201);
 });
 
 export default partnerRoutes;

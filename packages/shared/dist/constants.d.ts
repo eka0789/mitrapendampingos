@@ -10,6 +10,9 @@ export declare const SERVICE_STATUS: readonly ["LEAD", "CONTACTED", "ASSESSMENT"
 export type ServiceStatus = (typeof SERVICE_STATUS)[number];
 export declare const SERVICE_TRANSITIONS: Record<string, string[]>;
 export declare function canTransitionService(currentStatus: string, nextStatus: string): boolean;
+export declare const PKS_TRANSITIONS: Record<string, string[]>;
+export declare function canTransitionPks(currentStatus: string, nextStatus: string): boolean;
+export declare const PKS_EXPIRY_WINDOWS: readonly [90, 60, 30];
 export declare const ASSIGNMENT_STATUS: readonly ["ASSIGNED", "ACCEPTED", "IN_PROGRESS", "COMPLETED", "REJECTED"];
 export declare const TASK_STATUS: readonly ["TODO", "IN_PROGRESS", "DONE"];
 export declare const FOLLOW_UP_TYPES: readonly ["WHATSAPP", "PHONE", "VISIT", "MEETING", "DOCUMENT_FOLLOWUP", "PAYMENT_FOLLOWUP", "SERVICE_FOLLOWUP"];

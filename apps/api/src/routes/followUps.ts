@@ -4,22 +4,27 @@ import { requireOrg } from '../middlewares/permission';
 import { getAdminClient } from '../lib/supabase';
 import { AppEnv } from '../types';
 import { followUpSchema, FOLLOW_UP_TYPES, FOLLOW_UP_STATUS } from '@mitraos/shared';
+import { parsePagination, buildPageMeta } from '../lib/pagination';
 
 const followUpRoutes = new Hono<AppEnv>();
 followUpRoutes.use('*', authMiddleware, requireOrg);
 
-// List follow-ups for org (filtered); partner sees own via RLS.
+// List follow-ups for org (filtered, paginated); partner sees own via RLS.
 followUpRoutes.get('/', async (c) => {
   const ctx = c.get('ctx');
   const { status, type, partner_id } = c.req.query();
+  const { page, perPage, from, to } = parsePagination(c.req.url);
   const admin = getAdminClient();
-  let q = admin.from('follow_ups').select('*, umkms(nama_usaha)').eq('organization_id', ctx.orgId).order('scheduled_at', { ascending: true });
+  let q = admin.from('follow_ups').select('*, umkms(nama_usaha)', { count: 'exact' }).eq('organization_id', ctx.orgId).order('scheduled_at', { ascending: true }).range(from, to);
+  // A partner only sees their own follow-ups (matrix §3.8 "miliknya").
+  const role = ctx.roleCodes[0];
+  if ((role === 'partner' || role === 'pendamping') && ctx.partnerId) q = q.eq('partner_id', ctx.partnerId);
   if (status && (FOLLOW_UP_STATUS as readonly string[]).includes(status)) q = q.eq('status', status);
   if (type && (FOLLOW_UP_TYPES as readonly string[]).includes(type)) q = q.eq('type', type);
   if (partner_id) q = q.eq('partner_id', partner_id);
-  const { data, error } = await q;
+  const { data, count, error } = await q;
   if (error) return c.json({ error: { code: 'FU_LIST_FAILED', message: 'Gagal memuat follow-up: ' + error.message } }, 500);
-  return c.json({ data: data ?? [] });
+  return c.json({ data: data ?? [], meta: buildPageMeta(page, perPage, count ?? 0) });
 });
 
 // Dashboard counts: today / overdue (for the partner)
