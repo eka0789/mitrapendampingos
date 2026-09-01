@@ -2,10 +2,28 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Plus, CheckCircle2, RefreshCw, Calendar, FileText, Building, MapPin, ShieldAlert } from 'lucide-react';
+import { ArrowLeft, Plus, CheckCircle2, RefreshCw, Calendar, FileText, Building, MapPin, Send, MessagesSquare, PenLine, type LucideIcon } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { Pks, PksStatus } from '@mitraos/shared';
 import { StatusBadge } from '@/lib/format';
+
+// Aksi lanjutan utama per status, mengikuti state machine PKS_TRANSITIONS
+// (DRAFT → IN_REVIEW → NEGOTIATION → READY_TO_SIGN → SIGNED → ACTIVE).
+type NextAction = {
+  label: string;
+  icon: LucideIcon;
+  kind: 'patch' | 'sign' | 'activate';
+  status?: PksStatus;
+  success: string;
+};
+
+const NEXT_ACTIONS: Partial<Record<PksStatus, NextAction>> = {
+  DRAFT: { label: 'Ajukan Review', icon: Send, kind: 'patch', status: 'IN_REVIEW', success: 'PKS diajukan ke review.' },
+  IN_REVIEW: { label: 'Mulai Negosiasi', icon: MessagesSquare, kind: 'patch', status: 'NEGOTIATION', success: 'PKS masuk tahap negosiasi.' },
+  NEGOTIATION: { label: 'Siap TTD', icon: PenLine, kind: 'patch', status: 'READY_TO_SIGN', success: 'PKS ditandai siap untuk ditandatangani.' },
+  READY_TO_SIGN: { label: 'Tandatangani', icon: PenLine, kind: 'sign', success: 'PKS berhasil ditandatangani.' },
+  SIGNED: { label: 'Aktifkan', icon: CheckCircle2, kind: 'activate', success: 'PKS berhasil diaktifkan dan kini berlaku.' },
+};
 
 export default function PksPage() {
   const [pksList, setPksList] = useState<Pks[]>([]);
@@ -18,6 +36,7 @@ export default function PksPage() {
   const [renewNote, setRenewNote] = useState('');
   const [err, setErr] = useState('');
   const [info, setInfo] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   // New PKS form state
   const [form, setForm] = useState({
@@ -75,15 +94,24 @@ export default function PksPage() {
     }
   }
 
-  async function handleActivate(id: string) {
+  async function handleTransition(id: string, action: NextAction) {
     setErr('');
     setInfo('');
-    const res = await apiFetch(`/pks/${id}/activate`, { method: 'POST', body: {} });
-    if (res.error) {
-      setErr(res.error.message);
-    } else {
-      setInfo('PKS berhasil diaktifkan & ditandatangani.');
-      load();
+    setBusyId(id);
+    try {
+      const path = action.kind === 'patch' ? `/pks/${id}` : `/pks/${id}/${action.kind}`;
+      const res = await apiFetch(path, {
+        method: action.kind === 'patch' ? 'PATCH' : 'POST',
+        body: action.kind === 'patch' ? { status: action.status } : {},
+      });
+      if (res.error) {
+        setErr(res.error.message);
+      } else {
+        setInfo(action.success);
+        load();
+      }
+    } finally {
+      setBusyId(null);
     }
   }
 
@@ -155,6 +183,10 @@ export default function PksPage() {
             { id: 'ACTIVE', label: 'Aktif' },
             { id: 'EXPIRING_SOON', label: 'Segera Berakhir' },
             { id: 'DRAFT', label: 'Draft' },
+            { id: 'IN_REVIEW', label: 'Review' },
+            { id: 'NEGOTIATION', label: 'Negosiasi' },
+            { id: 'READY_TO_SIGN', label: 'Siap TTD' },
+            { id: 'SIGNED', label: 'Ditandatangani' },
             { id: 'EXPIRED', label: 'Expired' },
           ].map((st) => (
             <button
@@ -208,11 +240,21 @@ export default function PksPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {p.status === 'DRAFT' && (
-                        <button onClick={() => handleActivate(p.id)} className="btn-primary text-xs">
-                          <CheckCircle2 className="h-3.5 w-3.5" /> Aktivasi & TTD
-                        </button>
-                      )}
+                      {(() => {
+                        const action = NEXT_ACTIONS[p.status as PksStatus];
+                        if (!action) return null;
+                        const Icon = action.icon;
+                        return (
+                          <button
+                            onClick={() => handleTransition(p.id, action)}
+                            disabled={busyId === p.id}
+                            className="btn-primary text-xs disabled:opacity-50"
+                          >
+                            <Icon className="h-3.5 w-3.5" />
+                            {busyId === p.id ? 'Memproses…' : action.label}
+                          </button>
+                        );
+                      })()}
                       {(p.status === 'ACTIVE' || p.status === 'EXPIRING_SOON' || p.status === 'EXPIRED') && (
                         <button onClick={() => { setRenewingId(p.id); setRenewDate(p.end_date || ''); }} className="btn-outline text-xs">
                           <RefreshCw className="h-3.5 w-3.5" /> Perpanjang (Renew)
