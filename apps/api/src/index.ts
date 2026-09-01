@@ -10,6 +10,7 @@ import serviceRoutes from './routes/services';
 import srRoutes from './routes/serviceRequests';
 import commissionRoutes from './routes/commissions';
 import pksRoutes from './routes/pks';
+import pksDigitalRoutes from './routes/pksDigital';
 import followUpRoutes from './routes/followUps';
 import notifRoutes from './routes/notifications';
 import docRoutes from './routes/documents';
@@ -57,6 +58,9 @@ app.route('/api/services', serviceRoutes);
 app.route('/api/service-requests', srRoutes);
 app.route('/api/commissions', commissionRoutes);
 app.route('/api/pks', pksRoutes);
+// Digital contract flow: templates, e-sign, versions, audit trail.
+// Mounted before /api/pks so its /:id routes don't shadow these paths.
+app.route('/api/pks/digital', pksDigitalRoutes);
 app.route('/api/follow-ups', followUpRoutes);
 app.route('/api/notifications', notifRoutes);
 app.route('/api/documents', docRoutes);

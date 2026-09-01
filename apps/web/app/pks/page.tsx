@@ -2,30 +2,47 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Plus, CheckCircle2, RefreshCw, Calendar, FileText, Building, MapPin, Send, MessagesSquare, PenLine, type LucideIcon } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { ArrowLeft, Plus, CheckCircle2, RefreshCw, Calendar, FileText, Building, MapPin, Send, PenLine, FileSignature, type LucideIcon } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { Pks, PksStatus } from '@mitraos/shared';
 import { StatusBadge } from '@/lib/format';
 
 // Aksi lanjutan utama per status, mengikuti state machine PKS_TRANSITIONS
-// (DRAFT → IN_REVIEW → NEGOTIATION → READY_TO_SIGN → SIGNED → ACTIVE).
+// (DRAFT → IN_REVIEW → READY_TO_SIGN → PARTNER_SIGNED → SIGNED → ACTIVE).
 type NextAction = {
   label: string;
   icon: LucideIcon;
-  kind: 'patch' | 'sign' | 'activate';
-  status?: PksStatus;
+  kind: 'submit-review' | 'send' | 'sign' | 'company-sign' | 'activate';
   success: string;
+  detail?: boolean; // open the digital contract detail page instead of calling the legacy API
 };
 
 const NEXT_ACTIONS: Partial<Record<PksStatus, NextAction>> = {
-  DRAFT: { label: 'Ajukan Review', icon: Send, kind: 'patch', status: 'IN_REVIEW', success: 'PKS diajukan ke review.' },
-  IN_REVIEW: { label: 'Mulai Negosiasi', icon: MessagesSquare, kind: 'patch', status: 'NEGOTIATION', success: 'PKS masuk tahap negosiasi.' },
-  NEGOTIATION: { label: 'Siap TTD', icon: PenLine, kind: 'patch', status: 'READY_TO_SIGN', success: 'PKS ditandai siap untuk ditandatangani.' },
-  READY_TO_SIGN: { label: 'Tandatangani', icon: PenLine, kind: 'sign', success: 'PKS berhasil ditandatangani.' },
-  SIGNED: { label: 'Aktifkan', icon: CheckCircle2, kind: 'activate', success: 'PKS berhasil diaktifkan dan kini berlaku.' },
+  DRAFT: { label: 'Ajukan Review', icon: Send, kind: 'submit-review', success: 'PKS diajukan ke review.', detail: true },
+  IN_REVIEW: { label: 'Kirim ke Mitra', icon: Send, kind: 'send', success: 'PKS dikirim kepada mitra.', detail: true },
+  NEGOTIATION: { label: 'Buka Dokumen', icon: FileText, kind: 'send', success: '', detail: true },
+  READY_TO_SIGN: { label: 'Lihat Persetujuan', icon: PenLine, kind: 'sign', success: '', detail: true },
+  PARTNER_SIGNED: { label: 'TTD Perusahaan', icon: FileSignature, kind: 'company-sign', success: 'PKS ditandatangani perusahaan.', detail: true },
+  SIGNED: { label: 'Aktifkan', icon: CheckCircle2, kind: 'activate', success: 'PKS berhasil diaktifkan dan kini berlaku.', detail: true },
 };
 
+const STATUS_FILTERS: { id: string; label: string }[] = [
+  { id: '', label: 'Semua' },
+  { id: 'ACTIVE', label: 'Aktif' },
+  { id: 'EXPIRING_SOON', label: 'Segera Berakhir' },
+  { id: 'DRAFT', label: 'Draft' },
+  { id: 'IN_REVIEW', label: 'Review' },
+  { id: 'NEGOTIATION', label: 'Negosiasi' },
+  { id: 'READY_TO_SIGN', label: 'Menunggu Mitra' },
+  { id: 'PARTNER_SIGNED', label: 'Disetujui Mitra' },
+  { id: 'SIGNED', label: 'Ditandatangani' },
+  { id: 'REJECTED', label: 'Ditolak' },
+  { id: 'EXPIRED', label: 'Expired' },
+];
+
 export default function PksPage() {
+  const router = useRouter();
   const [pksList, setPksList] = useState<Pks[]>([]);
   const [meta, setMeta] = useState({ active: 0, expiring_soon: 0, expired: 0, total: 0 });
   const [filterStatus, setFilterStatus] = useState<string>('');
@@ -37,6 +54,18 @@ export default function PksPage() {
   const [err, setErr] = useState('');
   const [info, setInfo] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [showTemplate, setShowTemplate] = useState(false);
+  const [templates, setTemplates] = useState<{ id: string; name: string; program: string; description?: string }[]>([]);
+  const [partners, setPartners] = useState<{ id: string; full_name?: string; org_name?: string; email?: string }[]>([]);
+  const [tplForm, setTplForm] = useState({
+    template_id: '',
+    partner_id: '',
+    start_date: '',
+    end_date: '',
+    term_type: 'FIXED',
+    wilayah_tugas: '',
+    jabatan_penandatangan: '',
+  });
 
   // New PKS form state
   const [form, setForm] = useState({
@@ -95,15 +124,15 @@ export default function PksPage() {
   }
 
   async function handleTransition(id: string, action: NextAction) {
+    if (action.detail) {
+      router.push(`/pks/${id}`);
+      return;
+    }
     setErr('');
     setInfo('');
     setBusyId(id);
     try {
-      const path = action.kind === 'patch' ? `/pks/${id}` : `/pks/${id}/${action.kind}`;
-      const res = await apiFetch(path, {
-        method: action.kind === 'patch' ? 'PATCH' : 'POST',
-        body: action.kind === 'patch' ? { status: action.status } : {},
-      });
+      const res = await apiFetch(`/pks/digital/${id}/${action.kind}`, { method: 'POST', body: {} });
       if (res.error) {
         setErr(res.error.message);
       } else {
@@ -136,6 +165,34 @@ export default function PksPage() {
     }
   }
 
+  async function openTemplateModal() {
+    setShowTemplate(true);
+    const [tplRes, partnerRes] = await Promise.all([
+      apiFetch<{ id: string; name: string; program: string; description?: string }[]>('/pks/digital/templates'),
+      apiFetch<{ id: string; full_name?: string; org_name?: string; email?: string }[]>('/partners'),
+    ]);
+    setTemplates(tplRes.data ?? []);
+    setPartners((partnerRes.data ?? []) as any);
+  }
+
+  async function handleCreateFromTemplate(e: React.FormEvent) {
+    e.preventDefault();
+    setErr('');
+    setInfo('');
+    if (!tplForm.template_id || !tplForm.partner_id) {
+      setErr('Pilih template dan mitra terlebih dahulu.');
+      return;
+    }
+    const res = await apiFetch('/pks/digital/from-template', { method: 'POST', body: tplForm });
+    if (res.error) {
+      setErr(res.error.message);
+    } else {
+      setInfo(`PKS ${res.data.pks_number} berhasil dibuat (versi 1.0, status Draft).`);
+      setShowTemplate(false);
+      router.push(`/pks/${res.data.id}`);
+    }
+  }
+
   return (
     <div className="min-h-screen bg-[var(--color-bg)]">
       {/* Header */}
@@ -147,9 +204,14 @@ export default function PksPage() {
             <p className="text-xs text-[var(--color-muted)]">Pengelolaan relasi bisnis, kemitraan, dan masa berlaku PKS</p>
           </div>
         </div>
-        <button onClick={() => setShowCreate(true)} className="btn-primary">
-          <Plus className="h-4 w-4" /> Buat PKS
-        </button>
+        <div className="flex gap-2">
+          <button onClick={() => setShowCreate(true)} className="btn-outline text-xs">
+            <Plus className="h-4 w-4" /> Manual
+          </button>
+          <button onClick={openTemplateModal} className="btn-primary">
+            <FileSignature className="h-4 w-4" /> Buat dari Template
+          </button>
+        </div>
       </header>
 
       <main className="mx-auto max-w-5xl px-4 py-6 pb-24 md:px-8">
@@ -178,17 +240,7 @@ export default function PksPage() {
 
         {/* Status Filters */}
         <div className="mb-4 flex flex-wrap gap-2">
-          {[
-            { id: '', label: 'Semua' },
-            { id: 'ACTIVE', label: 'Aktif' },
-            { id: 'EXPIRING_SOON', label: 'Segera Berakhir' },
-            { id: 'DRAFT', label: 'Draft' },
-            { id: 'IN_REVIEW', label: 'Review' },
-            { id: 'NEGOTIATION', label: 'Negosiasi' },
-            { id: 'READY_TO_SIGN', label: 'Siap TTD' },
-            { id: 'SIGNED', label: 'Ditandatangani' },
-            { id: 'EXPIRED', label: 'Expired' },
-          ].map((st) => (
+          {STATUS_FILTERS.map((st) => (
             <button
               key={st.id}
               onClick={() => setFilterStatus(st.id)}
@@ -225,10 +277,12 @@ export default function PksPage() {
               return (
                 <div key={p.id} className="card p-4 transition-colors hover:border-[var(--color-primary)]">
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-2">
+                    <Link href={`/pks/${p.id}`} className="min-w-0 flex-1 hover:underline-offset-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-mono font-bold text-[var(--color-primary)]">{p.pks_number}</span>
                         <StatusBadge status={p.status} />
+                        {p.program && <span className="rounded-full bg-[var(--color-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-muted)]">{p.program}</span>}
+                        {p.current_version && <span className="text-[11px] font-medium text-[var(--color-muted)]">v{p.current_version}</span>}
                       </div>
                       <h2 className="mt-1 text-base font-semibold">{p.title || 'Perjanjian Kerja Sama'}</h2>
                       <div className="mt-2 flex flex-wrap gap-y-1 gap-x-4 text-xs text-[var(--color-muted)]">
@@ -237,7 +291,7 @@ export default function PksPage() {
                         <span className="flex items-center gap-1"><Calendar className="h-3.5 w-3.5" /> Periode: {p.start_date || '—'} s/d {p.end_date || '—'}</span>
                       </div>
                       <p className="mt-1 text-xs text-[var(--color-muted)]">Cakupan Layanan: <span className="font-medium text-[var(--color-ink)]">{services}</span></p>
-                    </div>
+                    </Link>
 
                     <div className="flex flex-wrap items-center gap-2">
                       {(() => {
@@ -248,10 +302,10 @@ export default function PksPage() {
                           <button
                             onClick={() => handleTransition(p.id, action)}
                             disabled={busyId === p.id}
-                            className="btn-primary text-xs disabled:opacity-50"
+                            className={action.detail ? 'btn-outline text-xs' : 'btn-primary text-xs disabled:opacity-50'}
                           >
                             <Icon className="h-3.5 w-3.5" />
-                            {busyId === p.id ? 'Memproses…' : action.label}
+                            {busyId === p.id && !action.detail ? 'Memproses…' : action.label}
                           </button>
                         );
                       })()}
@@ -346,6 +400,110 @@ export default function PksPage() {
                 <div className="mt-5 flex justify-end gap-2">
                   <button type="button" onClick={() => setShowCreate(false)} className="btn-outline">Batal</button>
                   <button type="submit" className="btn-primary">Simpan Draft PKS</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Modal Buat dari Template (PKS Digital) */}
+        {showTemplate && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div className="card max-h-[90vh] w-full max-w-lg overflow-y-auto">
+              <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-3">
+                <h2 className="text-base font-semibold">Buat PKS dari Template</h2>
+                <button onClick={() => setShowTemplate(false)} className="btn-ghost p-1 text-[var(--color-muted)]">✕</button>
+              </div>
+              <form onSubmit={handleCreateFromTemplate} className="mt-4 space-y-3">
+                <div>
+                  <label className="label">Template Perjanjian</label>
+                  <select
+                    required
+                    className="insight"
+                    value={tplForm.template_id}
+                    onChange={(e) => setTplForm({ ...tplForm, template_id: e.target.value })}
+                  >
+                    <option value="" disabled>Pilih template PKS</option>
+                    {templates.map((t) => (
+                      <option key={t.id} value={t.id}>{t.name}</option>
+                    ))}
+                  </select>
+                  {tplForm.template_id && (
+                    <p className="mt-1.5 text-xs text-[var(--color-muted)]">
+                      {templates.find((t) => t.id === tplForm.template_id)?.description}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <label className="label">Mitra</label>
+                  <select
+                    required
+                    className="insight"
+                    value={tplForm.partner_id}
+                    onChange={(e) => setTplForm({ ...tplForm, partner_id: e.target.value })}
+                  >
+                    <option value="" disabled>Pilih mitra</option>
+                    {partners.map((p) => (
+                      <option key={p.id} value={p.id}>{p.full_name ?? p.org_name ?? p.email}</option>
+                    ))}
+                  </select>
+                  <p className="mt-1.5 text-xs text-[var(--color-muted)]">Data mitra otomatis terisi ke naskah (nama, identitas, alamat, WhatsApp, email).</p>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="label">Tanggal Mulai</label>
+                    <input
+                      type="date"
+                      className="insight"
+                      value={tplForm.start_date}
+                      onChange={(e) => setTplForm({ ...tplForm, start_date: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="label">Tanggal Berakhir</label>
+                    <input
+                      type="date"
+                      className="insight"
+                      value={tplForm.end_date}
+                      onChange={(e) => setTplForm({ ...tplForm, end_date: e.target.value })}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="label">Masa Berlaku</label>
+                  <select
+                    className="insight"
+                    value={tplForm.term_type}
+                    onChange={(e) => setTplForm({ ...tplForm, term_type: e.target.value })}
+                  >
+                    <option value="FIXED">Memiliki tanggal berakhir</option>
+                    <option value="AUTO_RENEW">Perpanjangan otomatis</option>
+                    <option value="UNTIL_TERMINATED">Berlaku sampai dihentikan</option>
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="label">Wilayah Tugas</label>
+                    <input
+                      placeholder="cth. Kota Salatiga / Jawa Tengah / Nasional"
+                      className="insight"
+                      value={tplForm.wilayah_tugas}
+                      onChange={(e) => setTplForm({ ...tplForm, wilayah_tugas: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="label">Jabatan Penandatangan</label>
+                    <input
+                      placeholder="cth. Direktur Operasional"
+                      className="insight"
+                      value={tplForm.jabatan_penandatangan}
+                      onChange={(e) => setTplForm({ ...tplForm, jabatan_penandatangan: e.target.value })}
+                    />
+                  </div>
+                </div>
+                <div className="mt-5 flex justify-end gap-2">
+                  <button type="button" onClick={() => setShowTemplate(false)} className="btn-outline">Batal</button>
+                  <button type="submit" className="btn-primary">Buat Draft PKS</button>
                 </div>
               </form>
             </div>

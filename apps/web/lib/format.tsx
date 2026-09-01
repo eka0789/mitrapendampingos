@@ -22,6 +22,7 @@ const STATUS_PALETTE: Record<string, string> = {
   IN_REVIEW: 'bg-blue-50 text-info',
   NEGOTIATION: 'bg-blue-50 text-info',
   READY_TO_SIGN: 'bg-amber-50 text-warning',
+  PARTNER_SIGNED: 'bg-amber-50 text-warning',
   SIGNED: 'bg-amber-50 text-warning',
   TERMINATED: 'bg-red-50 text-danger',
   REJECTED: 'bg-red-50 text-danger',

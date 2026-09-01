@@ -51,8 +51,8 @@ export declare const partnerProfileSchema: z.ZodObject<{
     org_type: z.ZodOptional<z.ZodString>;
     pic: z.ZodOptional<z.ZodString>;
 }, "strip", z.ZodTypeAny, {
-    whatsapp?: string | undefined;
     email?: string | undefined;
+    whatsapp?: string | undefined;
     full_name?: string | undefined;
     city?: string | undefined;
     regency?: string | undefined;
@@ -62,8 +62,8 @@ export declare const partnerProfileSchema: z.ZodObject<{
     org_type?: string | undefined;
     pic?: string | undefined;
 }, {
-    whatsapp?: string | undefined;
     email?: string | undefined;
+    whatsapp?: string | undefined;
     full_name?: string | undefined;
     city?: string | undefined;
     regency?: string | undefined;
@@ -107,8 +107,8 @@ export declare const umkmCreateSchema: z.ZodObject<{
     owner_partner_id: z.ZodOptional<z.ZodString>;
 }, "strip", z.ZodTypeAny, {
     nama_usaha: string;
-    whatsapp?: string | undefined;
     email?: string | undefined;
+    whatsapp?: string | undefined;
     nib?: string | undefined;
     nama_pemilik?: string | undefined;
     kota_kabupaten?: string | undefined;
@@ -117,8 +117,8 @@ export declare const umkmCreateSchema: z.ZodObject<{
     owner_partner_id?: string | undefined;
 }, {
     nama_usaha: string;
-    whatsapp?: string | undefined;
     email?: string | undefined;
+    whatsapp?: string | undefined;
     nib?: string | undefined;
     nama_pemilik?: string | undefined;
     kota_kabupaten?: string | undefined;

@@ -83,15 +83,20 @@ export function canTransitionService(currentStatus: string, nextStatus: string):
 }
 
 // PKS lifecycle transitions (docs/pks-workflow.md §5).
+// The digital-signing flow (pks-workflow §10) routes through PARTNER_SIGNED:
+// READY_TO_SIGN is the moment the PKS is sent to the partner; PARTNER_SIGNED
+// means the partner has e-signed and company counter-signature is pending.
 export const PKS_TRANSITIONS: Record<string, string[]> = {
-  DRAFT: ['IN_REVIEW', 'TERMINATED'],
-  IN_REVIEW: ['NEGOTIATION', 'READY_TO_SIGN', 'DRAFT', 'TERMINATED'],
-  NEGOTIATION: ['READY_TO_SIGN', 'IN_REVIEW', 'TERMINATED'],
-  READY_TO_SIGN: ['SIGNED', 'NEGOTIATION', 'TERMINATED'],
+  DRAFT: ['IN_REVIEW', 'TERMINATED', 'REJECTED'],
+  IN_REVIEW: ['NEGOTIATION', 'READY_TO_SIGN', 'DRAFT', 'TERMINATED', 'REJECTED'],
+  NEGOTIATION: ['READY_TO_SIGN', 'IN_REVIEW', 'TERMINATED', 'REJECTED'],
+  READY_TO_SIGN: ['PARTNER_SIGNED', 'SIGNED', 'NEGOTIATION', 'TERMINATED', 'REJECTED'],
+  PARTNER_SIGNED: ['SIGNED', 'ACTIVE', 'TERMINATED'],
   SIGNED: ['ACTIVE', 'TERMINATED'],
   ACTIVE: ['EXPIRING_SOON', 'EXPIRED', 'TERMINATED'],
   EXPIRING_SOON: ['EXPIRED', 'ACTIVE', 'TERMINATED'],
   EXPIRED: ['ACTIVE', 'TERMINATED'],
+  REJECTED: ['DRAFT', 'TERMINATED'],
   TERMINATED: [],
 };
 
@@ -123,13 +128,61 @@ export const PKS_STATUS = [
   'IN_REVIEW',
   'NEGOTIATION',
   'READY_TO_SIGN',
+  'PARTNER_SIGNED',
   'SIGNED',
   'ACTIVE',
   'EXPIRING_SOON',
   'EXPIRED',
+  'REJECTED',
   'TERMINATED',
 ] as const;
 export type PksStatus = (typeof PKS_STATUS)[number];
+
+// Indonesian display labels for PKS statuses (digital contract view).
+export const PKS_STATUS_LABELS: Record<PksStatus, string> = {
+  DRAFT: 'Draft',
+  IN_REVIEW: 'Menunggu Review Internal',
+  NEGOTIATION: 'Negosiasi',
+  READY_TO_SIGN: 'Menunggu Persetujuan Mitra',
+  PARTNER_SIGNED: 'Disetujui Mitra / Menunggu TTD Perusahaan',
+  SIGNED: 'Ditandatangani Perusahaan',
+  ACTIVE: 'Aktif',
+  EXPIRING_SOON: 'Akan Berakhir',
+  EXPIRED: 'Berakhir',
+  REJECTED: 'Ditolak',
+  TERMINATED: 'Dihentikan',
+};
+
+// How the masa berlaku of a PKS is determined (pks spec §1: masa berlaku).
+export const PKS_TERM_TYPES = ['FIXED', 'AUTO_RENEW', 'UNTIL_TERMINATED'] as const;
+export type PksTermType = (typeof PKS_TERM_TYPES)[number];
+
+export const PKS_TERM_LABELS: Record<PksTermType, string> = {
+  FIXED: 'Memiliki tanggal berakhir',
+  AUTO_RENEW: 'Perpanjangan otomatis',
+  UNTIL_TERMINATED: 'Berlaku sampai dihentikan',
+};
+
+// Placeholder tokens available inside PKS templates (spec §3). Keys map to
+// partner/organization rows resolved at render time; unknown tokens are left
+// as-is so admins can spot them in drafts.
+export const PKS_PLACEHOLDERS = [
+  'nomor_pks',
+  'versi_pks',
+  'nama_mitra',
+  'jenis_mitra',
+  'nomor_identitas',
+  'alamat',
+  'nomor_whatsapp',
+  'email',
+  'wilayah_tugas',
+  'tanggal_mulai',
+  'tanggal_berakhir',
+  'program_kemitraan',
+  'nama_perusahaan',
+  'jabatan_penandatangan',
+] as const;
+export type PksPlaceholder = (typeof PKS_PLACEHOLDERS)[number];
 
 export const PKS_TYPES = ['INDIVIDUAL_PARTNER', 'BUSINESS_PARTNER', 'INSTITUTION', 'CORPORATE', 'COMMUNITY', 'OTHER'] as const;
 export type PksType = (typeof PKS_TYPES)[number];

@@ -68,14 +68,16 @@ function canTransitionService(currentStatus, nextStatus) {
   return allowed.includes(nextStatus);
 }
 var PKS_TRANSITIONS = {
-  DRAFT: ["IN_REVIEW", "TERMINATED"],
-  IN_REVIEW: ["NEGOTIATION", "READY_TO_SIGN", "DRAFT", "TERMINATED"],
-  NEGOTIATION: ["READY_TO_SIGN", "IN_REVIEW", "TERMINATED"],
-  READY_TO_SIGN: ["SIGNED", "NEGOTIATION", "TERMINATED"],
+  DRAFT: ["IN_REVIEW", "TERMINATED", "REJECTED"],
+  IN_REVIEW: ["NEGOTIATION", "READY_TO_SIGN", "DRAFT", "TERMINATED", "REJECTED"],
+  NEGOTIATION: ["READY_TO_SIGN", "IN_REVIEW", "TERMINATED", "REJECTED"],
+  READY_TO_SIGN: ["PARTNER_SIGNED", "SIGNED", "NEGOTIATION", "TERMINATED", "REJECTED"],
+  PARTNER_SIGNED: ["SIGNED", "ACTIVE", "TERMINATED"],
   SIGNED: ["ACTIVE", "TERMINATED"],
   ACTIVE: ["EXPIRING_SOON", "EXPIRED", "TERMINATED"],
   EXPIRING_SOON: ["EXPIRED", "ACTIVE", "TERMINATED"],
   EXPIRED: ["ACTIVE", "TERMINATED"],
+  REJECTED: ["DRAFT", "TERMINATED"],
   TERMINATED: []
 };
 function canTransitionPks(currentStatus, nextStatus) {
@@ -102,11 +104,48 @@ var PKS_STATUS = [
   "IN_REVIEW",
   "NEGOTIATION",
   "READY_TO_SIGN",
+  "PARTNER_SIGNED",
   "SIGNED",
   "ACTIVE",
   "EXPIRING_SOON",
   "EXPIRED",
+  "REJECTED",
   "TERMINATED"
+];
+var PKS_STATUS_LABELS = {
+  DRAFT: "Draft",
+  IN_REVIEW: "Menunggu Review Internal",
+  NEGOTIATION: "Negosiasi",
+  READY_TO_SIGN: "Menunggu Persetujuan Mitra",
+  PARTNER_SIGNED: "Disetujui Mitra / Menunggu TTD Perusahaan",
+  SIGNED: "Ditandatangani Perusahaan",
+  ACTIVE: "Aktif",
+  EXPIRING_SOON: "Akan Berakhir",
+  EXPIRED: "Berakhir",
+  REJECTED: "Ditolak",
+  TERMINATED: "Dihentikan"
+};
+var PKS_TERM_TYPES = ["FIXED", "AUTO_RENEW", "UNTIL_TERMINATED"];
+var PKS_TERM_LABELS = {
+  FIXED: "Memiliki tanggal berakhir",
+  AUTO_RENEW: "Perpanjangan otomatis",
+  UNTIL_TERMINATED: "Berlaku sampai dihentikan"
+};
+var PKS_PLACEHOLDERS = [
+  "nomor_pks",
+  "versi_pks",
+  "nama_mitra",
+  "jenis_mitra",
+  "nomor_identitas",
+  "alamat",
+  "nomor_whatsapp",
+  "email",
+  "wilayah_tugas",
+  "tanggal_mulai",
+  "tanggal_berakhir",
+  "program_kemitraan",
+  "nama_perusahaan",
+  "jabatan_penandatangan"
 ];
 var PKS_TYPES = ["INDIVIDUAL_PARTNER", "BUSINESS_PARTNER", "INSTITUTION", "CORPORATE", "COMMUNITY", "OTHER"];
 var COMMISSION_STATUS = ["PENDING", "QUALIFIED", "APPROVED", "PROCESSING", "PAID", "CANCELLED", "REVERSED"];
@@ -244,6 +283,45 @@ function matchDuplicate(rows, input) {
     return reasons.length ? { row, reasons } : null;
   }).filter((x) => x !== null);
 }
+
+// src/pksTemplates.ts
+function renderPksTemplate(body, ctx) {
+  return body.replace(/\{\{\s*([a-z_]+)\s*\}\}/gi, (raw, token) => {
+    const val = ctx[token.toLowerCase()];
+    return val === void 0 || val === "" ? raw : val;
+  });
+}
+function unresolvedPksPlaceholders(body) {
+  const found = /* @__PURE__ */ new Set();
+  for (const m of body.matchAll(/\{\{\s*([a-z_]+)\s*\}\}/gi)) {
+    found.add(m[1].toLowerCase());
+  }
+  return PKS_PLACEHOLDERS.filter((p) => found.has(p));
+}
+function pksBodyChanged(a, b) {
+  const norm = (s) => (s ?? "").replace(/\s+/g, " ").trim();
+  return norm(a) !== norm(b);
+}
+function parsePksVersion(v) {
+  const m = /^(\d+)\.(\d+)$/.exec((v ?? "").trim());
+  if (!m) return { major: 1, minor: 0 };
+  return { major: Number(m[1]), minor: Number(m[2]) };
+}
+function formatPksVersion(v) {
+  return `${v.major}.${v.minor}`;
+}
+function nextPksVersion(current, kind = "minor") {
+  const v = parsePksVersion(current);
+  return kind === "major" ? formatPksVersion({ major: v.major + 1, minor: 0 }) : formatPksVersion({ major: v.major, minor: v.minor + 1 });
+}
+var ROMAN_MONTHS = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"];
+function formatPksNumber(input) {
+  const d = input.date ?? /* @__PURE__ */ new Date();
+  const year = String(d.getFullYear());
+  const roman = ROMAN_MONTHS[d.getMonth()] ?? "I";
+  const seq = String(input.seq).padStart(3, "0");
+  return input.pattern.replace(/\{org\}/gi, input.orgCode).replace(/\{program\}/gi, input.programCode).replace(/\{roman_month\}/gi, roman).replace(/\{month\}/gi, String(d.getMonth() + 1).padStart(2, "0")).replace(/\{year\}/gi, year).replace(/\{yy\}/gi, year.slice(2)).replace(/\{seq\}/gi, seq);
+}
 export {
   ASSIGNMENT_STATUS,
   COMMISSION_STATUS,
@@ -254,7 +332,11 @@ export {
   PARTNER_STATUS,
   PARTNER_TYPES,
   PKS_EXPIRY_WINDOWS,
+  PKS_PLACEHOLDERS,
   PKS_STATUS,
+  PKS_STATUS_LABELS,
+  PKS_TERM_LABELS,
+  PKS_TERM_TYPES,
   PKS_TRANSITIONS,
   PKS_TYPES,
   ROLE_CODES,
@@ -269,19 +351,26 @@ export {
   documentUploadSchema,
   errSchema,
   followUpSchema,
+  formatPksNumber,
+  formatPksVersion,
   loginSchema,
   matchDuplicate,
+  nextPksVersion,
   okSchema,
   organizationCreateSchema,
+  parsePksVersion,
   partnerPartnershipSchema,
   partnerProfileSchema,
   pickActiveRule,
+  pksBodyChanged,
   pksCreateSchema,
   pksRenewalSchema,
   registerSchema,
+  renderPksTemplate,
   serviceRequestSchema,
   serviceStatusTransitionSchema,
   taskCreateSchema,
-  umkmCreateSchema
+  umkmCreateSchema,
+  unresolvedPksPlaceholders
 };
 //# sourceMappingURL=index.js.map

@@ -17,8 +17,14 @@ export declare const ASSIGNMENT_STATUS: readonly ["ASSIGNED", "ACCEPTED", "IN_PR
 export declare const TASK_STATUS: readonly ["TODO", "IN_PROGRESS", "DONE"];
 export declare const FOLLOW_UP_TYPES: readonly ["WHATSAPP", "PHONE", "VISIT", "MEETING", "DOCUMENT_FOLLOWUP", "PAYMENT_FOLLOWUP", "SERVICE_FOLLOWUP"];
 export declare const FOLLOW_UP_STATUS: readonly ["PENDING", "DONE", "OVERDUE", "CANCELLED"];
-export declare const PKS_STATUS: readonly ["DRAFT", "IN_REVIEW", "NEGOTIATION", "READY_TO_SIGN", "SIGNED", "ACTIVE", "EXPIRING_SOON", "EXPIRED", "TERMINATED"];
+export declare const PKS_STATUS: readonly ["DRAFT", "IN_REVIEW", "NEGOTIATION", "READY_TO_SIGN", "PARTNER_SIGNED", "SIGNED", "ACTIVE", "EXPIRING_SOON", "EXPIRED", "REJECTED", "TERMINATED"];
 export type PksStatus = (typeof PKS_STATUS)[number];
+export declare const PKS_STATUS_LABELS: Record<PksStatus, string>;
+export declare const PKS_TERM_TYPES: readonly ["FIXED", "AUTO_RENEW", "UNTIL_TERMINATED"];
+export type PksTermType = (typeof PKS_TERM_TYPES)[number];
+export declare const PKS_TERM_LABELS: Record<PksTermType, string>;
+export declare const PKS_PLACEHOLDERS: readonly ["nomor_pks", "versi_pks", "nama_mitra", "jenis_mitra", "nomor_identitas", "alamat", "nomor_whatsapp", "email", "wilayah_tugas", "tanggal_mulai", "tanggal_berakhir", "program_kemitraan", "nama_perusahaan", "jabatan_penandatangan"];
+export type PksPlaceholder = (typeof PKS_PLACEHOLDERS)[number];
 export declare const PKS_TYPES: readonly ["INDIVIDUAL_PARTNER", "BUSINESS_PARTNER", "INSTITUTION", "CORPORATE", "COMMUNITY", "OTHER"];
 export type PksType = (typeof PKS_TYPES)[number];
 export declare const COMMISSION_STATUS: readonly ["PENDING", "QUALIFIED", "APPROVED", "PROCESSING", "PAID", "CANCELLED", "REVERSED"];
