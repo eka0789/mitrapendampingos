@@ -8,11 +8,23 @@ import { partnerPartnershipSchema, partnerProfileSchema } from '@mitraos/shared'
 const partnerRoutes = new Hono<AppEnv>();
 partnerRoutes.use('*', authMiddleware, requireOrg);
 
-// List partners (org). Partners only see own via RLS; admin sees all.
+// List partners (org). Anti cross-privacy (matrix §5): a partner only sees
+// their own row; pendamping sees ACTIVE partners they can work with;
+// admin/manager/org_admin/platform see all.
 partnerRoutes.get('/', async (c) => {
   const ctx = c.get('ctx');
   const { status } = c.req.query();
+  const role = ctx.roleCodes[0];
+  const isPartnerRole = role === 'partner';
+  if (isPartnerRole && !ctx.partnerId) {
+    return c.json({ error: { code: 'PARTNER_INACTIVE', message: 'Anda belum menjadi mitra aktif.' } }, 403);
+  }
   let q = getAdminClient().from('partners').select('*').eq('organization_id', ctx.orgId).is('deleted_at', null).order('created_at', { ascending: false });
+  if (isPartnerRole) {
+    q = q.eq('id', ctx.partnerId);
+  } else if (role === 'pendamping' && !status) {
+    q = q.eq('status', 'ACTIVE');
+  }
   if (status) q = q.eq('status', status);
   const { data, error } = await q;
   if (error) return c.json({ error: { code: 'PARTNER_LIST_FAILED', message: 'Gagal memuat mitra: ' + error.message } }, 500);

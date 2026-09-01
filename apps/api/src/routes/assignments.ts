@@ -49,15 +49,36 @@ assignmentRoutes.get('/:id', async (c) => {
   return c.json({ data });
 });
 
-// Record progress (0-100%, milestone, note)
+// Matrix §3.7: pendamping may only work their own assignments; other org
+// roles are read-only observers. Returns null when access is granted,
+// otherwise a 403-ready reason string.
+function guardAssignmentAccess(ctx: { roleCodes: string[]; partnerId?: string | null; isPlatformAdmin: boolean; orgId: string }, assignment: { pendamping_id?: string | null; organization_id?: string | null }): string | null {
+  if (ctx.isPlatformAdmin) return null;
+  const role = ctx.roleCodes[0];
+  if (role === 'pendamping' || role === 'partner') {
+    if (!ctx.partnerId || assignment.pendamping_id !== ctx.partnerId) {
+      return 'Anda hanya dapat mengerjakan penugasan milik Anda.';
+    }
+    return null;
+  }
+  // Admin/manager/org_admin: read-only — progress & completion belong to the assigned pendamping.
+  return 'Hanya pendamping yang ditugaskan yang dapat mengubah progres atau menyelesaikan penugasan ini.';
+}
+
+// Record progress (0-100%, milestone, note) — assigned pendamping only
 assignmentRoutes.post('/:id/progress', async (c) => {
   const ctx = c.get('ctx');
   const id = c.req.param('id');
   const body = await c.req.json().catch(() => ({}));
   const admin = getAdminClient();
 
-  const { data: asRow } = await admin.from('assignments').select('*, service_requests(id, umkm_id)').eq('id', id).single();
+  const { data: asRow } = await admin.from('assignments').select('*, service_requests(id, umkm_id, organization_id)').eq('id', id).single();
   if (!asRow) return c.json({ error: { code: 'NOT_FOUND', message: 'Penugasan tidak ditemukan.' } }, 404);
+  if (asRow.service_requests?.organization_id && asRow.service_requests.organization_id !== ctx.orgId) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Penugasan tidak ditemukan.' } }, 404);
+  }
+  const denied = guardAssignmentAccess(ctx, asRow);
+  if (denied) return c.json({ error: { code: 'FORBIDDEN', message: denied } }, 403);
 
   const progressPercent = Number(body.progress_percent ?? 0);
   const note = body.note ?? null;
@@ -93,7 +114,7 @@ assignmentRoutes.post('/:id/progress', async (c) => {
   return c.json({ data: prog }, 201);
 });
 
-// Create task under assignment
+// Create task under assignment — assigned pendamping or org admin roles (matrix §3.7)
 assignmentRoutes.post('/:id/tasks', async (c) => {
   const ctx = c.get('ctx');
   const id = c.req.param('id');
@@ -101,6 +122,18 @@ assignmentRoutes.post('/:id/tasks', async (c) => {
   const admin = getAdminClient();
 
   if (!body.title) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Judul tugas wajib diisi.' } }, 422);
+
+  const { data: asRow } = await admin.from('assignments').select('*, service_requests(organization_id)').eq('id', id).maybeSingle();
+  if (!asRow) return c.json({ error: { code: 'NOT_FOUND', message: 'Penugasan tidak ditemukan.' } }, 404);
+  if (asRow.service_requests?.organization_id && asRow.service_requests.organization_id !== ctx.orgId) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Penugasan tidak ditemukan.' } }, 404);
+  }
+  const role = ctx.roleCodes[0];
+  const isAssignedPendamping = (role === 'pendamping' || role === 'partner') && ctx.partnerId === asRow.pendamping_id;
+  const isOrgAdminRole = ctx.isPlatformAdmin || role === 'organization_admin' || role === 'admin' || role === 'manager';
+  if (!isAssignedPendamping && !isOrgAdminRole) {
+    return c.json({ error: { code: 'FORBIDDEN', message: 'Anda tidak memiliki izin untuk menambah tugas pada penugasan ini.' } }, 403);
+  }
 
   const { data, error } = await admin.from('tasks').insert({
     assignment_id: id,
@@ -115,12 +148,25 @@ assignmentRoutes.post('/:id/tasks', async (c) => {
   return c.json({ data }, 201);
 });
 
-// Update task status
+// Update task status — assigned pendamping or org admin roles (matrix §3.7)
 assignmentRoutes.post('/tasks/:taskId/status', async (c) => {
   const ctx = c.get('ctx');
   const taskId = c.req.param('taskId');
   const body = await c.req.json().catch(() => ({}));
   const admin = getAdminClient();
+
+  const { data: task } = await admin.from('tasks').select('*, assignments(id, pendamping_id, service_requests(organization_id))').eq('id', taskId).maybeSingle();
+  if (!task) return c.json({ error: { code: 'NOT_FOUND', message: 'Tugas tidak ditemukan.' } }, 404);
+  const assignment = task.assignments as { pendamping_id?: string | null; service_requests?: { organization_id?: string | null } | null } | null;
+  if (assignment?.service_requests?.organization_id && assignment.service_requests.organization_id !== ctx.orgId) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Tugas tidak ditemukan.' } }, 404);
+  }
+  const role = ctx.roleCodes[0];
+  const isAssignedPendamping = (role === 'pendamping' || role === 'partner') && ctx.partnerId === assignment?.pendamping_id;
+  const isOrgAdminRole = ctx.isPlatformAdmin || role === 'organization_admin' || role === 'admin' || role === 'manager';
+  if (!isAssignedPendamping && !isOrgAdminRole) {
+    return c.json({ error: { code: 'FORBIDDEN', message: 'Anda tidak memiliki izin untuk mengubah tugas ini.' } }, 403);
+  }
 
   const newStatus = body.status ?? 'DONE';
   const { data, error } = await admin.from('tasks').update({ status: newStatus }).eq('id', taskId).select('*').single();
@@ -128,14 +174,19 @@ assignmentRoutes.post('/tasks/:taskId/status', async (c) => {
   return c.json({ data });
 });
 
-// Complete assignment
+// Complete assignment — assigned pendamping only
 assignmentRoutes.post('/:id/complete', async (c) => {
   const ctx = c.get('ctx');
   const id = c.req.param('id');
   const admin = getAdminClient();
 
-  const { data: asRow } = await admin.from('assignments').select('*, service_requests(id, umkm_id)').eq('id', id).single();
+  const { data: asRow } = await admin.from('assignments').select('*, service_requests(id, umkm_id, organization_id)').eq('id', id).single();
   if (!asRow) return c.json({ error: { code: 'NOT_FOUND', message: 'Penugasan tidak ditemukan.' } }, 404);
+  if (asRow.service_requests?.organization_id && asRow.service_requests.organization_id !== ctx.orgId) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Penugasan tidak ditemukan.' } }, 404);
+  }
+  const denied = guardAssignmentAccess(ctx, asRow);
+  if (denied) return c.json({ error: { code: 'FORBIDDEN', message: denied } }, 403);
 
   await admin.from('assignments').update({ status: 'COMPLETED', completed_at: new Date().toISOString() }).eq('id', id);
 

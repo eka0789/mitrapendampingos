@@ -11,20 +11,27 @@ import { claimProvisionalOwnership, transferOwnershipForUmkm } from '../services
 const umkmRoutes = new Hono<AppEnv>();
 umkmRoutes.use('*', authMiddleware, requireOrg);
 
-// List UMKM scoped to org (RLS + explicit orgId filter)
-umkmRoutes.get('/', requirePermission('umkms.view_all'), async (c) => {
+// List UMKM scoped to org. Roles with umkms.view_all see the whole org;
+// partners (matrix §3.3) only see UMKMs they own.
+umkmRoutes.get('/', async (c) => {
   const ctx = c.get('ctx');
   const { search, status, partner_id } = c.req.query();
+  const role = ctx.roleCodes[0];
+  const seesAll = ctx.isPlatformAdmin || role === 'organization_admin' || role === 'manager' || role === 'admin' || role === 'pendamping';
+  if (!seesAll && !ctx.partnerId) {
+    return c.json({ error: { code: 'FORBIDDEN', message: 'Anda tidak memiliki izin untuk melihat daftar UMKM.' } }, 403);
+  }
   let q = getAdminClient().from('umkms').select('*').eq('organization_id', ctx.orgId).is('deleted_at', null).order('created_at', { ascending: false });
+  if (!seesAll) q = q.eq('owner_partner_id', ctx.partnerId);
+  else if (partner_id) q = q.eq('owner_partner_id', partner_id);
   if (search) q = q.ilike('nama_usaha', `%${search}%`);
   if (status) q = q.eq('relationship_status', status);
-  if (partner_id) q = q.eq('owner_partner_id', partner_id);
   const { data, error } = await q;
   if (error) return c.json({ error: { code: 'UMKM_LIST_FAILED', message: 'Gagal memuat UMKM: ' + error.message } }, 500);
   return c.json({ data: data ?? [] });
 });
 
-// Get single UMKM detail (owner/admin/assigned)
+// Get single UMKM detail (owner/admin/assigned; partner only own UMKM)
 umkmRoutes.get('/:id', async (c) => {
   const ctx = c.get('ctx');
   const umkmId = c.req.param('id');
@@ -37,6 +44,11 @@ umkmRoutes.get('/:id', async (c) => {
     .is('deleted_at', null)
     .maybeSingle();
   if (error || !umkm) return c.json({ error: { code: 'NOT_FOUND', message: 'UMKM tidak ditemukan.' } }, 404);
+  const role = ctx.roleCodes[0];
+  const seesAll = ctx.isPlatformAdmin || role === 'organization_admin' || role === 'manager' || role === 'admin' || role === 'pendamping';
+  if (!seesAll && umkm.owner_partner_id !== ctx.partnerId) {
+    return c.json({ error: { code: 'FORBIDDEN', message: 'Anda tidak memiliki akses ke UMKM ini.' } }, 403);
+  }
   return c.json({ data: umkm });
 });
 
@@ -195,8 +207,8 @@ umkmRoutes.post('/:id/assessment', async (c) => {
   return c.json({ data, recommended }, 201);
 });
 
-// Ownership transfer (admin only)
-umkmRoutes.post('/:id/ownership/transfer', requirePermission('umkms.update'), async (c) => {
+// Ownership transfer (admin only — matrix §3.3: partner/pendamping cannot change ownership)
+umkmRoutes.post('/:id/ownership/transfer', requirePermission('umkms.delete'), async (c) => {
   const ctx = c.get('ctx');
   const umkmId = c.req.param('id');
   const body = await c.req.json().catch(() => ({}));

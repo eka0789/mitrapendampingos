@@ -160,14 +160,30 @@ srRoutes.post('/', zValidator('json', serviceRequestSchema), requirePermission('
     },
   });
 
-  // Section 35: Trigger Notification for Org Admins
-  await admin.from('notifications').insert({
-    organization_id: ctx.orgId,
-    type: 'service_request',
-    title: 'Permintaan Layanan Baru',
-    message: `Mitra ${myPartner?.full_name ?? ''} mengajukan layanan (${serviceNames.join(', ')}) untuk ${umkm.nama_usaha}.`,
-    metadata: { service_request_id: sr?.id, umkm_id },
-  });
+  // Section 35: Trigger Notification for Org Admins.
+  // Notifications RLS requires user_id or partner_id on each row, so resolve
+  // the org's admin/manager users and fan out one notification per recipient.
+  const { data: adminMembers } = await admin
+    .from('organization_users')
+    .select('user_id, roles(code)')
+    .eq('organization_id', ctx.orgId)
+    .eq('status', 'ACTIVE')
+    .in('role_id', (await admin.from('roles').select('id').in('code', ['admin', 'organization_admin', 'manager'])).data?.map((r: any) => r.id) ?? []);
+  const recipientIds = (adminMembers ?? [])
+    .map((m: any) => m.user_id)
+    .filter((uid: string): uid is string => !!uid);
+  if (recipientIds.length > 0) {
+    await admin.from('notifications').insert(
+      recipientIds.map((uid) => ({
+        user_id: uid,
+        organization_id: ctx.orgId,
+        type: 'service_request',
+        title: 'Permintaan Layanan Baru',
+        message: `Mitra ${myPartner?.full_name ?? ''} mengajukan layanan (${serviceNames.join(', ')}) untuk ${umkm.nama_usaha}.`,
+        metadata: { service_request_id: sr?.id, umkm_id },
+      })),
+    );
+  }
 
   // Update UMKM relationship
   await admin.from('umkms').update({ relationship_status: 'ACTIVE_CLIENT' }).eq('id', umkm_id);
