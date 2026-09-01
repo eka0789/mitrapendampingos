@@ -50,14 +50,22 @@ const AGREEMENT_POINTS = [
   'Perjanjian ini mengikat setelah disetujui oleh admin organisasi.',
 ];
 
+// Group digits for display; no country-code forcing while typing so the
+// shown value always matches what the user typed.
 function formatWhatsapp(v: string) {
+  const digits = v.replace(/\D/g, '').slice(0, 15);
+  if (!digits) return '';
+  // match()[0] is the full match — only the capture groups are the chunks.
+  const parts = digits.match(/(\d{0,4})(\d{0,4})(\d{0,4})/)?.slice(1) ?? [];
+  return parts.filter(Boolean).join(' ');
+}
+
+// Normalize to 62… on submit: leading 0 becomes 62, bare 62 kept as-is.
+function normalizeWhatsapp(v: string) {
   const digits = v.replace(/\D/g, '');
   if (!digits) return '';
-  const local = digits.startsWith('62') ? digits.slice(2) : digits.replace(/^0/, '');
-  const raw = `62${local}`.slice(0, 15);
-  const parts = raw.slice(2).match(/(\d{0,4})(\d{0,4})(\d{0,4})/);
-  const grouped = [raw.slice(0, 2), ...(parts ?? []).map((p) => p ?? '')].filter(Boolean).join(' ');
-  return grouped;
+  if (digits.startsWith('62')) return digits;
+  return `62${digits.replace(/^0+/, '')}`;
 }
 
 export default function OnboardingPage() {
@@ -97,12 +105,12 @@ export default function OnboardingPage() {
     const fd = new FormData(e.currentTarget);
     const body = {
       full_name: String(fd.get('full_name') || '').trim(),
-      whatsapp: String(fd.get('whatsapp') || '').replace(/\D/g, ''),
+      whatsapp: normalizeWhatsapp(String(fd.get('whatsapp') || '')),
       city: String(fd.get('city') || '').trim(),
       regency: String(fd.get('regency') || '').trim(),
     };
     if (!body.full_name) return setErr('Mohon isi nama lengkap Anda.');
-    if (body.whatsapp.length < 9) return setErr('Nomor WhatsApp belum lengkap. Contoh: 0812 3456 7890.');
+    if (body.whatsapp.length < 10 || body.whatsapp.length > 15) return setErr('Nomor WhatsApp belum lengkap. Contoh: 0812 3456 7890.');
     if (!(await call('/partners/onboarding/profile', body))) return;
     flash('Profil tersimpan. Lanjut ke data kemitraan.');
     setStep(2);
