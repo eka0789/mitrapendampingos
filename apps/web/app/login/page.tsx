@@ -1,17 +1,19 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { useState, useEffect, Suspense } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { signIn, getUser } from '@/lib/api';
 import { ArrowRight, ShieldCheck, Eye, EyeOff } from 'lucide-react';
 
-export default function LoginPage() {
+function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [info, setInfo] = useState(searchParams.get('verified') === '1' ? 'Email berhasil dikonfirmasi. Silakan masuk.' : '');
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -73,6 +75,11 @@ export default function LoginPage() {
               {error}
             </p>
           )}
+          {info && !error && (
+            <p className="mt-4 flex items-center gap-2 rounded-xl bg-[var(--color-success-soft)] px-3.5 py-2.5 text-sm text-[var(--color-success)]">
+              {info}
+            </p>
+          )}
 
           <form onSubmit={onSubmit} className="mt-6 space-y-4">
             <div>
@@ -101,5 +108,13 @@ export default function LoginPage() {
         </div>
       </main>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={null}>
+      <LoginForm />
+    </Suspense>
   );
 }

@@ -55,7 +55,10 @@ export async function signIn(email: string, password: string) {
 export async function signUp(email: string, password: string, fullName: string) {
   const { client, reason } = getSupabase();
   if (!client) return { error: { message: `Supabase belum dikonfigurasi: ${reason ?? 'env tidak terbaca'}` }, data: { user: null, session: null } };
-  return client.auth.signUp({ email, password, options: { data: { full_name: fullName } } });
+  // Redirect email konfirmasi kembali ke domain tempat user mendaftar
+  // (bukan Site URL default Supabase yang bisa menunjuk ke localhost).
+  const emailRedirectTo = typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : undefined;
+  return client.auth.signUp({ email, password, options: { data: { full_name: fullName }, emailRedirectTo } });
 }
 
 export async function signOut() {
