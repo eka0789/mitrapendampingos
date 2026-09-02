@@ -23,6 +23,18 @@ export const registerSchema = loginSchema.extend({
   phone: z.string().optional(),
 });
 
+export const forgotPasswordSchema = z.object({
+  email: z.string().email('Format email tidak valid'),
+});
+
+export const resetPasswordSchema = z.object({
+  password: z.string().min(6, 'Kata sandi minimal 6 karakter'),
+  password_confirmation: z.string().min(6, 'Konfirmasi kata sandi minimal 6 karakter'),
+}).refine((data) => data.password === data.password_confirmation, {
+  message: 'Kata sandi dan konfirmasi tidak cocok',
+  path: ['password_confirmation'],
+});
+
 // --- Organization ---
 export const organizationCreateSchema = z.object({
   name: z.string().min(1, 'Nama organisasi wajib diisi'),
@@ -139,6 +151,8 @@ export const errSchema = z.object({ error: z.object({ code: z.string(), message:
 // Export literal types helper
 export type LoginInput = z.infer<typeof loginSchema>;
 export type RegisterInput = z.infer<typeof registerSchema>;
+export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
+export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
 export type UmkmCreateInput = z.infer<typeof umkmCreateSchema>;
 export type ServiceRequestInput = z.infer<typeof serviceRequestSchema>;
 export type PksCreateInput = z.infer<typeof pksCreateSchema>;

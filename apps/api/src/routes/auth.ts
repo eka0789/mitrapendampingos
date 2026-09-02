@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { zValidator } from '../middlewares/validate';
 import { getAdminClient, getUserClient } from '../lib/supabase';
 import { AppEnv } from '../types';
-import { loginSchema, registerSchema } from '@mitraos/shared';
+import { loginSchema, registerSchema, forgotPasswordSchema, resetPasswordSchema } from '@mitraos/shared';
 import { z } from 'zod';
 
 export const authRoutes = new Hono<AppEnv>();
@@ -81,6 +81,60 @@ authRoutes.post('/refresh', async (c) => {
     return c.json({ error: { code: 'REFRESH_FAILED', message: 'Sesi tidak dapat diperbarui. Silakan masuk kembali.' } }, 401);
   }
   return c.json({ data: { session: data.session } });
+});
+
+// Forgot password - send reset email
+authRoutes.post('/forgot-password', zValidator('json', forgotPasswordSchema), async (c) => {
+  const { email } = (c.req as any).parsed as z.infer<typeof forgotPasswordSchema>;
+  const supabase = getUserClient('');
+  
+  // Generate reset link that points to our frontend reset password page
+  const resetUrl = `${process.env.FRONTEND_URL || 'http://localhost:3000'}/reset-password`;
+  
+  const { error } = await supabase.auth.resetPasswordForEmail(email, {
+    redirectTo: resetUrl,
+  });
+  
+  // Always return success to prevent email enumeration attacks
+  // Even if email doesn't exist, we pretend it worked
+  if (error && !error.message.includes('not found')) {
+    return c.json({ error: { code: 'RESET_FAILED', message: error.message } }, 400);
+  }
+  
+  return c.json({ 
+    data: { 
+      ok: true,
+      message: 'Jika email terdaftar, kami telah mengirimkan tautan reset password ke email Anda.' 
+    } 
+  });
+});
+
+// Reset password with token
+authRoutes.post('/reset-password', zValidator('json', resetPasswordSchema), async (c) => {
+  const { password } = (c.req as any).parsed as z.infer<typeof resetPasswordSchema>;
+  const token = (c.req.header('authorization') ?? '').replace(/^Bearer\s+/i, '');
+  
+  if (!token) {
+    return c.json({ 
+      error: { code: 'INVALID_TOKEN', message: 'Token tidak valid. Silakan minta tautan reset password baru.' } 
+    }, 401);
+  }
+  
+  const supabase = getUserClient(token);
+  const { error } = await supabase.auth.updateUser({ password });
+  
+  if (error) {
+    return c.json({ 
+      error: { code: 'RESET_FAILED', message: 'Gagal mereset password. Token mungkin sudah kadaluarsa.' } 
+    }, 400);
+  }
+  
+  return c.json({ 
+    data: { 
+      ok: true,
+      message: 'Password berhasil direset. Silakan login dengan password baru Anda.' 
+    } 
+  });
 });
 
 export default authRoutes;

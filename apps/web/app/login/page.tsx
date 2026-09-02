@@ -13,7 +13,13 @@ function LoginForm() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
-  const [info, setInfo] = useState(searchParams.get('verified') === '1' ? 'Email berhasil dikonfirmasi. Silakan masuk.' : '');
+  const [info, setInfo] = useState(
+    searchParams.get('verified') === '1' 
+      ? 'Email berhasil dikonfirmasi. Silakan masuk.' 
+      : searchParams.get('reset') === 'success'
+      ? 'Password berhasil direset. Silakan masuk dengan password baru Anda.'
+      : ''
+  );
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -88,7 +94,12 @@ function LoginForm() {
               <input id="email" className="insight" type="email" placeholder="nama@perusahaan.com" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
             </div>
             <div>
-              <label htmlFor="password" className="label">Kata sandi</label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label htmlFor="password" className="label">Kata sandi</label>
+                <Link href="/forgot-password" className="text-sm font-medium text-[var(--color-primary)] hover:underline">
+                  Lupa Password?
+                </Link>
+              </div>
               <div className="relative">
                 <input id="password" className="insight pr-10" type={showPassword ? 'text' : 'password'} placeholder="••••••••" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
                 <button type="button" onClick={() => setShowPassword((v) => !v)} className="absolute inset-y-0 right-0 flex items-center pr-3 text-[var(--color-muted)] transition hover:text-[var(--color-primary)]" aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}>

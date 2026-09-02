@@ -67,6 +67,19 @@ export async function signOut() {
   return client.auth.signOut();
 }
 
+export async function forgotPassword(email: string) {
+  const resetUrl = `${window.location.origin}/reset-password`;
+  const { client, reason } = getSupabase();
+  if (!client) return { error: { message: `Supabase belum dikonfigurasi: ${reason ?? 'env tidak terbaca'}` } };
+  return client.auth.resetPasswordForEmail(email, { redirectTo: resetUrl });
+}
+
+export async function resetPassword(password: string) {
+  const { client, reason } = getSupabase();
+  if (!client) return { error: { message: `Supabase belum dikonfigurasi: ${reason ?? 'env tidak terbaca'}` } };
+  return client.auth.updateUser({ password });
+}
+
 export async function getUser(): Promise<User | null> {
   try {
     const { client } = getSupabase();

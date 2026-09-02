@@ -162,6 +162,16 @@ var registerSchema = loginSchema.extend({
   full_name: z.string().min(1, "Nama wajib diisi"),
   phone: z.string().optional()
 });
+var forgotPasswordSchema = z.object({
+  email: z.string().email("Format email tidak valid")
+});
+var resetPasswordSchema = z.object({
+  password: z.string().min(6, "Kata sandi minimal 6 karakter"),
+  password_confirmation: z.string().min(6, "Konfirmasi kata sandi minimal 6 karakter")
+}).refine((data) => data.password === data.password_confirmation, {
+  message: "Kata sandi dan konfirmasi tidak cocok",
+  path: ["password_confirmation"]
+});
 var organizationCreateSchema = z.object({
   name: z.string().min(1, "Nama organisasi wajib diisi"),
   slug: z.string().min(1).regex(/^[a-z0-9-]+$/, "Slug hanya huruf kecil, angka, dan tanda hubung"),
@@ -351,6 +361,7 @@ export {
   documentUploadSchema,
   errSchema,
   followUpSchema,
+  forgotPasswordSchema,
   formatPksNumber,
   formatPksVersion,
   loginSchema,
@@ -367,6 +378,7 @@ export {
   pksRenewalSchema,
   registerSchema,
   renderPksTemplate,
+  resetPasswordSchema,
   serviceRequestSchema,
   serviceStatusTransitionSchema,
   taskCreateSchema,

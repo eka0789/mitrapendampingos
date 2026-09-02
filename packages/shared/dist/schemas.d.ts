@@ -26,6 +26,29 @@ export declare const registerSchema: z.ZodObject<{
     full_name: string;
     phone?: string | undefined;
 }>;
+export declare const forgotPasswordSchema: z.ZodObject<{
+    email: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    email: string;
+}, {
+    email: string;
+}>;
+export declare const resetPasswordSchema: z.ZodEffects<z.ZodObject<{
+    password: z.ZodString;
+    password_confirmation: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    password: string;
+    password_confirmation: string;
+}, {
+    password: string;
+    password_confirmation: string;
+}>, {
+    password: string;
+    password_confirmation: string;
+}, {
+    password: string;
+    password_confirmation: string;
+}>;
 export declare const organizationCreateSchema: z.ZodObject<{
     name: z.ZodString;
     slug: z.ZodString;
@@ -297,6 +320,8 @@ export declare const errSchema: z.ZodObject<{
 }>;
 export type LoginInput = z.infer<typeof loginSchema>;
 export type RegisterInput = z.infer<typeof registerSchema>;
+export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
+export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
 export type UmkmCreateInput = z.infer<typeof umkmCreateSchema>;
 export type ServiceRequestInput = z.infer<typeof serviceRequestSchema>;
 export type PksCreateInput = z.infer<typeof pksCreateSchema>;
