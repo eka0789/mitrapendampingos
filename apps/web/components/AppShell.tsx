@@ -18,17 +18,86 @@ import {
   Bell,
   BookOpen,
   FolderOpen,
+  Users,
+  Settings,
+  BarChart3,
+  CheckSquare,
 } from 'lucide-react';
 import { getUser, signOut, getMyProfile, isAdminProfile } from '@/lib/api';
 import type { MyProfile } from '@/lib/api';
 import { ProfileProvider } from './profile-context';
+import { getUserRole, hasPermission, type RoleCode } from '@/lib/permissions';
 
-const navItems = [
+type NavItem = {
+  href: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  requiredPermission?: string;
+  adminOnly?: boolean;
+};
+
+// Menu items dengan permission requirements
+const ALL_NAV_ITEMS: NavItem[] = [
   { href: '/', label: 'Beranda', icon: Home },
-  { href: '/umkm', label: 'UMKM', icon: Building2 },
-  { href: '/pipeline', label: 'Pipeline', icon: Layers },
-  { href: '/followups', label: 'Follow Up', icon: ClipboardList },
-  { href: '/komisi', label: 'Komisi', icon: Wallet },
+  { 
+    href: '/umkm', 
+    label: 'UMKM', 
+    icon: Building2,
+    // Partner hanya lihat milik sendiri (via RLS), role lain butuh umkms.view_all
+  },
+  { 
+    href: '/pipeline', 
+    label: 'Pipeline', 
+    icon: Layers,
+    requiredPermission: 'service_requests.verify' // admin/manager/org_admin
+  },
+  { 
+    href: '/followups', 
+    label: 'Follow Up', 
+    icon: ClipboardList,
+    requiredPermission: 'assignments.work' // pendamping atau admin roles
+  },
+  { 
+    href: '/komisi', 
+    label: 'Komisi', 
+    icon: Wallet,
+    // Semua role bisa lihat komisi (partner lihat sendiri via RLS)
+  },
+  {
+    href: '/services',
+    label: 'Layanan',
+    icon: Layers,
+    requiredPermission: 'services.manage' // admin/org_admin
+  },
+  {
+    href: '/knowledge',
+    label: 'Knowledge',
+    icon: BookOpen,
+    // Semua role bisa view knowledge
+  },
+  {
+    href: '/documents',
+    label: 'Dokumen',
+    icon: FolderOpen,
+  },
+  {
+    href: '/pks',
+    label: 'PKS',
+    icon: FileText,
+    requiredPermission: 'pks.manage' // admin/manager/org_admin
+  },
+  {
+    href: '/operations',
+    label: 'Operasional',
+    icon: CheckSquare,
+    requiredPermission: 'assignments.verify_completion' // admin/org_admin
+  },
+  {
+    href: '/notifications',
+    label: 'Notifikasi',
+    icon: Bell,
+    // Semua role bisa lihat notifikasi
+  },
 ];
 
 const ROLE_LABELS: Record<string, string> = {
@@ -72,8 +141,22 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   const isAdmin = isAdminProfile(profile);
-  const myRoleCode = profile?.organizations.find((o) => o.role)?.role ?? null;
+  const myRoleCode = getUserRole(profile) as RoleCode | null;
   const roleLabel = myRoleCode ? (ROLE_LABELS[myRoleCode] ?? myRoleCode) : null;
+
+  // Filter menu items berdasarkan role & permissions
+  const navItems = ALL_NAV_ITEMS.filter((item) => {
+    // Jika butuh admin access tapi user bukan admin
+    if (item.adminOnly && !isAdmin) return false;
+    
+    // Jika ada required permission, cek apakah role punya permission tsb
+    if (item.requiredPermission) {
+      return hasPermission(myRoleCode, item.requiredPermission as any);
+    }
+    
+    // Default: show untuk semua role
+    return true;
+  });
 
   if (checking) {
     return (
@@ -105,16 +188,26 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               </Link>
             );
           })}
-          <div className="my-2 border-t border-[var(--color-border)]" />
-          <Link href="/pks" className="nav-link"><FileText className="h-[18px] w-[18px] shrink-0" /> Perjanjian PKS</Link>
-          <Link href="/operations" className="nav-link"><ListTodo className="h-[18px] w-[18px] shrink-0" /> Operasional</Link>
-          <Link href="/documents" className="nav-link"><FolderOpen className="h-[18px] w-[18px] shrink-0" /> Dokumen</Link>
-          <Link href="/knowledge" className="nav-link"><BookOpen className="h-[18px] w-[18px] shrink-0" /> Knowledge Center</Link>
-          <Link href="/notifications" className="nav-link"><Bell className="h-[18px] w-[18px] shrink-0" /> Notifikasi</Link>
-          <div className="my-2 border-t border-[var(--color-border)]" />
-          <Link href="/services" className="nav-link"><ClipboardList className="h-[18px] w-[18px] shrink-0" /> Katalog Layanan</Link>
-          {!isAdmin && <Link href="/onboarding" className="nav-link"><UserPlus className="h-[18px] w-[18px] shrink-0" /> Onboarding Mitra</Link>}
-          {isAdmin && <Link href="/admin" className="nav-link"><LayoutDashboard className="h-[18px] w-[18px] shrink-0" /> Dashboard Admin</Link>}
+          
+          {/* Admin dashboard link - hanya untuk admin roles */}
+          {isAdmin && (
+            <>
+              <div className="my-2 border-t border-[var(--color-border)]" />
+              <Link href="/admin" className="nav-link">
+                <LayoutDashboard className="h-[18px] w-[18px] shrink-0" /> Dashboard Admin
+              </Link>
+            </>
+          )}
+          
+          {/* Partner onboarding - hanya untuk non-admin */}
+          {!isAdmin && (
+            <>
+              <div className="my-2 border-t border-[var(--color-border)]" />
+              <Link href="/onboarding" className="nav-link">
+                <UserPlus className="h-[18px] w-[18px] shrink-0" /> Onboarding Mitra
+              </Link>
+            </>
+          )}
         </nav>
         <div className="border-t border-[var(--color-border)] p-4">
           <div className="mb-2 flex items-center gap-3">
