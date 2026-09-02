@@ -30654,6 +30654,17 @@ dashRoutes.get("/partner", async (c) => {
   const org = ctx.orgId;
   const { data: myPartner } = await admin.from("partners").select("id, full_name, status").eq("organization_id", org).in("email", [ctx.email ?? ""]).maybeSingle();
   const partnerId = myPartner?.id ?? ctx.partnerId ?? null;
+  if (ctx.roleCodes.includes("partner") && !partnerId) {
+    return c.json({
+      data: {
+        partner: { id: null, full_name: ctx.email, status: "DRAFT" },
+        stats: { umkm_count: 0, commission_total: 0, commission_closing: 0, commission_fee: 0, followups_today: 0, followups_overdue: 0 },
+        pipeline: { lead: 0, assessment: 0, processing: 0, completed: 0 },
+        next_best_actions: [],
+        needs_onboarding: true
+      }
+    });
+  }
   let umkmQuery = admin.from("umkms").select("id, nama_usaha, relationship_status, next_best_action").eq("organization_id", org).is("deleted_at", null);
   let srQuery = admin.from("service_requests").select("id, status").eq("organization_id", org).is("deleted_at", null);
   let comQuery = admin.from("commissions").select("amount, status, type").eq("organization_id", org);

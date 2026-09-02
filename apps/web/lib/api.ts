@@ -78,3 +78,27 @@ export async function getUser(): Promise<User | null> {
     return null;
   }
 }
+
+export type MyProfile = {
+  user: { id: string; email: string | null; full_name: string | null; status: string };
+  organizations: Array<{ id: string; name: string | null; slug: string | null; role: string | null; is_platform_admin: boolean }>;
+};
+
+// Roles allowed to open the manager/admin dashboard at /admin.
+// Mirrors the server: reports.view is granted to these roles (permission.ts).
+export const ADMIN_ROLES = ['platform_admin', 'organization_admin', 'admin', 'manager'];
+
+export async function getMyProfile(): Promise<MyProfile | null> {
+  const res = await apiFetch<MyProfile>('/auth/me');
+  return res.data ?? null;
+}
+
+export function isAdminProfile(p: MyProfile | null | undefined): boolean {
+  if (!p) return false;
+  if (p.organizations.some((o) => o.is_platform_admin)) return true;
+  return p.organizations.some((o) => !!o.role && ADMIN_ROLES.includes(o.role));
+}
+
+export function homePathFor(p: MyProfile | null | undefined): string {
+  return isAdminProfile(p) ? '/admin' : '/';
+}

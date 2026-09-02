@@ -19,7 +19,9 @@ import {
   BookOpen,
   FolderOpen,
 } from 'lucide-react';
-import { getUser, signOut } from '@/lib/api';
+import { getUser, signOut, getMyProfile, isAdminProfile } from '@/lib/api';
+import type { MyProfile } from '@/lib/api';
+import { ProfileProvider } from './profile-context';
 
 const navItems = [
   { href: '/', label: 'Beranda', icon: Home },
@@ -29,29 +31,49 @@ const navItems = [
   { href: '/komisi', label: 'Komisi', icon: Wallet },
 ];
 
+const ROLE_LABELS: Record<string, string> = {
+  platform_admin: 'Platform Admin',
+  organization_admin: 'Admin Organisasi',
+  manager: 'Manager',
+  admin: 'Admin',
+  pendamping: 'Pendamping',
+  partner: 'Partner Mitra',
+};
+
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const [user, setUser] = useState<string | null>(null);
+  const [profile, setProfile] = useState<MyProfile | null>(null);
   const [checking, setChecking] = useState(true);
 
   useEffect(() => {
-    getUser()
-      .then((u) => {
-        if (!u) {
-          router.replace('/login');
-        } else {
-          setUser(u.email ?? '');
-          setChecking(false);
-        }
-      })
-      .catch(() => router.replace('/login'));
+    let mounted = true;
+    (async () => {
+      const u = await getUser();
+      if (!u) {
+        router.replace('/login');
+        return;
+      }
+      const myProfile = await getMyProfile();
+      if (!mounted) return;
+      setUser(u.email ?? '');
+      setProfile(myProfile);
+      setChecking(false);
+    })().catch(() => router.replace('/login'));
+    return () => {
+      mounted = false;
+    };
   }, [router]);
 
   function onLogout() {
     void signOut();
     router.replace('/login');
   }
+
+  const isAdmin = isAdminProfile(profile);
+  const myRoleCode = profile?.organizations.find((o) => o.role)?.role ?? null;
+  const roleLabel = myRoleCode ? (ROLE_LABELS[myRoleCode] ?? myRoleCode) : null;
 
   if (checking) {
     return (
@@ -65,7 +87,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="min-h-screen">
+    <ProfileProvider profile={profile} loading={checking}>
+      <div className="min-h-screen">
       {/* Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)] md:flex">
         <div className="flex items-center gap-2 px-5 pb-2 pt-5">
@@ -90,8 +113,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <Link href="/notifications" className="nav-link"><Bell className="h-[18px] w-[18px] shrink-0" /> Notifikasi</Link>
           <div className="my-2 border-t border-[var(--color-border)]" />
           <Link href="/services" className="nav-link"><ClipboardList className="h-[18px] w-[18px] shrink-0" /> Katalog Layanan</Link>
-          <Link href="/onboarding" className="nav-link"><UserPlus className="h-[18px] w-[18px] shrink-0" /> Onboarding Mitra</Link>
-          <Link href="/admin" className="nav-link"><LayoutDashboard className="h-[18px] w-[18px] shrink-0" /> Dashboard Admin</Link>
+          {!isAdmin && <Link href="/onboarding" className="nav-link"><UserPlus className="h-[18px] w-[18px] shrink-0" /> Onboarding Mitra</Link>}
+          {isAdmin && <Link href="/admin" className="nav-link"><LayoutDashboard className="h-[18px] w-[18px] shrink-0" /> Dashboard Admin</Link>}
         </nav>
         <div className="border-t border-[var(--color-border)] p-4">
           <div className="mb-2 flex items-center gap-3">
@@ -100,7 +123,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             </div>
             <div className="min-w-0">
               <p className="truncate text-sm font-medium">{user ?? 'Pengguna'}</p>
-              <p className="truncate text-xs text-[var(--color-muted)]">Aktif</p>
+              <p className="truncate text-xs text-[var(--color-muted)]">{roleLabel ?? 'Aktif'}</p>
             </div>
           </div>
           <button onClick={onLogout} className="btn-ghost w-full justify-start px-2 text-[var(--color-danger)]">
@@ -141,6 +164,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </nav>
 
-    </div>
+      </div>
+    </ProfileProvider>
   );
 }

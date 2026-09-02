@@ -3,7 +3,7 @@
 import { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { signIn, getUser } from '@/lib/api';
+import { signIn, getUser, getMyProfile, homePathFor } from '@/lib/api';
 import { ArrowRight, ShieldCheck, Eye, EyeOff } from 'lucide-react';
 
 function LoginForm() {
@@ -17,8 +17,8 @@ function LoginForm() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    getUser().then((u) => {
-      if (u) router.replace('/');
+    getUser().then(async (u) => {
+      if (u) router.replace(homePathFor(await getMyProfile()));
     });
   }, [router]);
 
@@ -34,7 +34,8 @@ function LoginForm() {
         ? 'Email belum dikonfirmasi. Periksa kotak masuk Anda untuk tautan konfirmasi, atau hubungi admin.'
         : raw);
     } else {
-      router.push('/');
+      const profile = await getMyProfile();
+      router.push(homePathFor(profile));
     }
   }
 

@@ -65,6 +65,21 @@ dashRoutes.get('/partner', async (c) => {
 
   const partnerId = myPartner?.id ?? ctx.partnerId ?? null;
 
+  // A partner-role user without a partner profile (fresh registrant, onboarding
+  // not done yet) has no data of their own. Return a zeroed dashboard and flag
+  // the client to route them to onboarding — never leak organization-wide numbers.
+  if (ctx.roleCodes.includes('partner') && !partnerId) {
+    return c.json({
+      data: {
+        partner: { id: null, full_name: ctx.email, status: 'DRAFT' },
+        stats: { umkm_count: 0, commission_total: 0, commission_closing: 0, commission_fee: 0, followups_today: 0, followups_overdue: 0 },
+        pipeline: { lead: 0, assessment: 0, processing: 0, completed: 0 },
+        next_best_actions: [],
+        needs_onboarding: true,
+      },
+    });
+  }
+
   let umkmQuery = admin.from('umkms').select('id, nama_usaha, relationship_status, next_best_action').eq('organization_id', org).is('deleted_at', null);
   let srQuery = admin.from('service_requests').select('id, status').eq('organization_id', org).is('deleted_at', null);
   let comQuery = admin.from('commissions').select('amount, status, type').eq('organization_id', org);

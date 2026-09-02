@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
   Users,
@@ -39,20 +40,26 @@ interface PartnerDashboardData {
     nama_usaha: string;
     action: any;
   }>;
+  needs_onboarding?: boolean;
 }
 
 export default function Dashboard() {
+  const router = useRouter();
   const [dash, setDash] = useState<PartnerDashboardData | null>(null);
 
   useEffect(() => {
     apiFetch<PartnerDashboardData>('/dashboard/partner')
       .then((res) => {
+        if (res.data?.needs_onboarding) {
+          router.replace('/onboarding');
+          return;
+        }
         if (res.data) setDash(res.data);
       })
       .catch(() => {
         // dashboard renders with zeros on error
       });
-  }, []);
+  }, [router]);
 
   return (
     <>
