@@ -4,7 +4,8 @@ import { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { resetPassword } from '@/lib/api';
-import { ArrowRight, ShieldCheck, Eye, EyeOff, CheckCircle } from 'lucide-react';
+import { createClient } from '@/lib/supabase-client';
+import { ArrowRight, ShieldCheck, Eye, EyeOff, CheckCircle, Loader2 } from 'lucide-react';
 
 function ResetPasswordForm() {
   const router = useRouter();
@@ -16,15 +17,88 @@ function ResetPasswordForm() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [verifyingToken, setVerifyingToken] = useState(true);
   const [tokenError, setTokenError] = useState(false);
 
   useEffect(() => {
-    // Check if we have access_token in URL hash (from Supabase email link)
-    const hash = window.location.hash;
-    if (!hash.includes('access_token') && !hash.includes('type=recovery')) {
-      setTokenError(true);
-    }
-  }, []);
+    let mounted = true;
+    const client = createClient();
+
+    const checkAndExchangeToken = async () => {
+      try {
+        const code = searchParams.get('code');
+        const hash = typeof window !== 'undefined' ? window.location.hash : '';
+
+        // 1. If PKCE code is in search params, exchange it for a session
+        if (code) {
+          const { error: exchangeError } = await client.auth.exchangeCodeForSession(code);
+          if (exchangeError) {
+            console.error('Error exchanging recovery code:', exchangeError);
+            if (mounted) {
+              setTokenError(true);
+              setVerifyingToken(false);
+            }
+            return;
+          }
+          if (mounted) {
+            setTokenError(false);
+            setVerifyingToken(false);
+          }
+          return;
+        }
+
+        // 2. If access_token / recovery is in hash (implicit flow)
+        if (hash.includes('access_token') || hash.includes('type=recovery')) {
+          const { data } = await client.auth.getSession();
+          if (data.session || hash.includes('access_token')) {
+            if (mounted) {
+              setTokenError(false);
+              setVerifyingToken(false);
+            }
+            return;
+          }
+        }
+
+        // 3. Check if user already has an active session
+        const { data } = await client.auth.getSession();
+        if (data.session) {
+          if (mounted) {
+            setTokenError(false);
+            setVerifyingToken(false);
+          }
+          return;
+        }
+
+        // If none of the above, token is invalid/missing
+        if (mounted) {
+          setTokenError(true);
+          setVerifyingToken(false);
+        }
+      } catch (err) {
+        console.error('Token verification error:', err);
+        if (mounted) {
+          setTokenError(true);
+          setVerifyingToken(false);
+        }
+      }
+    };
+
+    const { data: authListener } = client.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY' || (event === 'SIGNED_IN' && session)) {
+        if (mounted) {
+          setTokenError(false);
+          setVerifyingToken(false);
+        }
+      }
+    });
+
+    checkAndExchangeToken();
+
+    return () => {
+      mounted = false;
+      authListener.subscription.unsubscribe();
+    };
+  }, [searchParams]);
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -54,6 +128,20 @@ function ResetPasswordForm() {
         router.push('/login?reset=success');
       }, 3000);
     }
+  }
+
+  if (verifyingToken) {
+    return (
+      <main className="grid min-h-screen place-items-center bg-[var(--color-bg)]">
+        <div className="flex flex-col items-center gap-3 text-[var(--color-muted)]">
+          <ShieldCheck className="h-10 w-10 text-[var(--color-primary)]" />
+          <div className="flex items-center gap-2 text-sm font-medium">
+            <Loader2 className="h-4 w-4 animate-spin text-[var(--color-primary)]" />
+            Memverifikasi tautan reset password…
+          </div>
+        </div>
+      </main>
+    );
   }
 
   if (tokenError) {
