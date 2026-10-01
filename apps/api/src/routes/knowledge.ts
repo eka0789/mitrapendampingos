@@ -128,6 +128,123 @@ knowledgeRoutes.post('/materials', requirePermission('knowledge.manage'), async 
   return c.json({ data }, 201);
 });
 
+// Upload file directly to Supabase storage and create marketing material record
+knowledgeRoutes.post('/materials/upload', requirePermission('knowledge.manage'), async (c) => {
+  const ctx = c.get('ctx');
+  const admin = getAdminClient();
+
+  try {
+    const body = await c.req.parseBody();
+    const file = body['file'];
+    let name = typeof body['name'] === 'string' ? body['name'].trim() : '';
+    const category = typeof body['category'] === 'string' ? body['category'].trim() : 'Berkas SOP & Regulasi';
+    let type = typeof body['type'] === 'string' ? body['type'].trim().toUpperCase() : 'PDF';
+
+    let storagePath = '';
+
+    if (file && (file instanceof File || typeof (file as any).arrayBuffer === 'function')) {
+      const fileObj = file as File;
+      if (!name) name = fileObj.name || 'Dokumen SOP';
+      const ext = fileObj.name.includes('.') ? fileObj.name.split('.').pop()?.toUpperCase() : '';
+      if (ext && ['PDF', 'DOCX', 'XLSX', 'PPTX', 'PNG', 'JPG', 'JPEG'].includes(ext)) {
+        type = ext === 'JPEG' ? 'JPG' : ext;
+      }
+
+      const safeName = (fileObj.name || 'dokumen').replace(/[^\w.\- ]+/g, '_').slice(0, 100);
+      storagePath = `knowledge/${ctx.orgId}/${Date.now()}-${safeName}`;
+
+      const arrayBuffer = await fileObj.arrayBuffer();
+      const buffer = Buffer.from(arrayBuffer);
+      const mime = fileObj.type || 'application/octet-stream';
+
+      const { error: uploadErr } = await admin.storage
+        .from('documents')
+        .upload(storagePath, buffer, { contentType: mime, upsert: true });
+
+      if (uploadErr) {
+        return c.json({ error: { code: 'UPLOAD_FAILED', message: 'Gagal mengunggah file ke storage: ' + uploadErr.message } }, 500);
+      }
+    } else if (typeof body['file_url'] === 'string' && body['file_url'].trim()) {
+      storagePath = body['file_url'].trim();
+      if (!name) name = 'Dokumen Tautan SOP';
+    } else {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'File dokumen atau URL berkas wajib disertakan.' } }, 422);
+    }
+
+    const { data, error } = await admin.from('marketing_materials').insert({
+      organization_id: ctx.orgId,
+      name,
+      type,
+      file_url: storagePath,
+      thumbnail_url: null,
+      category,
+      is_active: true,
+      created_by: ctx.userId,
+    }).select('*').single();
+
+    if (error) {
+      return c.json({ error: { code: 'MATERIALS_CREATE_FAILED', message: 'Gagal membuat materi: ' + error.message } }, 500);
+    }
+
+    return c.json({ data }, 201);
+  } catch (err: any) {
+    return c.json({ error: { code: 'SERVER_ERROR', message: err?.message || 'Gagal memproses upload file.' } }, 500);
+  }
+});
+
+// Get signed download URL or direct access URL for a material
+knowledgeRoutes.get('/materials/:id/download', async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const admin = getAdminClient();
+
+  const { data: mat, error } = await admin
+    .from('marketing_materials')
+    .select('*')
+    .eq('id', id)
+    .eq('organization_id', ctx.orgId)
+    .maybeSingle();
+
+  if (error || !mat) {
+    return c.json({ error: { code: 'NOT_FOUND', message: 'Dokumen / materi tidak ditemukan.' } }, 404);
+  }
+
+  let downloadUrl = mat.file_url || '';
+
+  const isDataUrl = downloadUrl.startsWith('data:');
+  const isHttpUrl = downloadUrl.startsWith('http://') || downloadUrl.startsWith('https://');
+  const isSupabaseStorageUrl = downloadUrl.includes('.supabase.co/storage/v1/object/');
+  const isStoragePath = downloadUrl && !isDataUrl && (!isHttpUrl || isSupabaseStorageUrl) && downloadUrl !== '#';
+
+  if (isStoragePath) {
+    let cleanPath = downloadUrl;
+    if (isSupabaseStorageUrl) {
+      const match = downloadUrl.match(/\/documents\/(?:sign\/|public\/|upload\/sign\/)?([^?]+)/);
+      if (match && match[1]) cleanPath = decodeURIComponent(match[1]);
+    }
+
+    // Try signing the URL from documents bucket
+    const { data: signed, error: signErr } = await admin.storage
+      .from('documents')
+      .createSignedUrl(cleanPath, 3600);
+
+    if (!signErr && signed?.signedUrl) {
+      downloadUrl = signed.signedUrl;
+    }
+  }
+
+  return c.json({
+    data: {
+      id: mat.id,
+      name: mat.name,
+      type: mat.type,
+      category: mat.category,
+      file_url: mat.file_url,
+      download_url: downloadUrl && downloadUrl !== '#' ? downloadUrl : null,
+    },
+  });
+});
+
 knowledgeRoutes.delete('/materials/:id', requirePermission('knowledge.manage'), async (c) => {
   const ctx = c.get('ctx');
   const id = c.req.param('id');

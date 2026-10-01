@@ -17938,7 +17938,7 @@ var init_types2 = __esm({
 });
 
 // ../../packages/shared/src/schemas.ts
-var loginSchema, registerSchema, organizationCreateSchema, partnerProfileSchema, partnerPartnershipSchema, umkmCreateSchema, serviceRequestSchema, followUpSchema, pksCreateSchema, pksRenewalSchema, documentUploadSchema, assignmentProgressSchema, taskCreateSchema, serviceStatusTransitionSchema, okSchema, errSchema;
+var loginSchema, registerSchema, forgotPasswordSchema, resetPasswordSchema, organizationCreateSchema, partnerProfileSchema, partnerPartnershipSchema, umkmCreateSchema, serviceRequestSchema, followUpSchema, pksCreateSchema, pksRenewalSchema, documentUploadSchema, assignmentProgressSchema, taskCreateSchema, serviceStatusTransitionSchema, okSchema, errSchema;
 var init_schemas = __esm({
   "../../packages/shared/src/schemas.ts"() {
     "use strict";
@@ -17951,6 +17951,16 @@ var init_schemas = __esm({
     registerSchema = loginSchema.extend({
       full_name: external_exports.string().min(1, "Nama wajib diisi"),
       phone: external_exports.string().optional()
+    });
+    forgotPasswordSchema = external_exports.object({
+      email: external_exports.string().email("Format email tidak valid")
+    });
+    resetPasswordSchema = external_exports.object({
+      password: external_exports.string().min(6, "Kata sandi minimal 6 karakter"),
+      password_confirmation: external_exports.string().min(6, "Konfirmasi kata sandi minimal 6 karakter")
+    }).refine((data) => data.password === data.password_confirmation, {
+      message: "Kata sandi dan konfirmasi tidak cocok",
+      path: ["password_confirmation"]
     });
     organizationCreateSchema = external_exports.object({
       name: external_exports.string().min(1, "Nama organisasi wajib diisi"),
@@ -28384,6 +28394,45 @@ authRoutes.post("/refresh", async (c) => {
   }
   return c.json({ data: { session: data.session } });
 });
+authRoutes.post("/forgot-password", zValidator("json", forgotPasswordSchema), async (c) => {
+  const { email } = c.req.parsed;
+  const supabase = getUserClient("");
+  const resetUrl = `${process.env.FRONTEND_URL || "http://localhost:3000"}/reset-password`;
+  const { error } = await supabase.auth.resetPasswordForEmail(email, {
+    redirectTo: resetUrl
+  });
+  if (error && !error.message.includes("not found")) {
+    return c.json({ error: { code: "RESET_FAILED", message: error.message } }, 400);
+  }
+  return c.json({
+    data: {
+      ok: true,
+      message: "Jika email terdaftar, kami telah mengirimkan tautan reset password ke email Anda."
+    }
+  });
+});
+authRoutes.post("/reset-password", zValidator("json", resetPasswordSchema), async (c) => {
+  const { password } = c.req.parsed;
+  const token = (c.req.header("authorization") ?? "").replace(/^Bearer\s+/i, "");
+  if (!token) {
+    return c.json({
+      error: { code: "INVALID_TOKEN", message: "Token tidak valid. Silakan minta tautan reset password baru." }
+    }, 401);
+  }
+  const supabase = getUserClient(token);
+  const { error } = await supabase.auth.updateUser({ password });
+  if (error) {
+    return c.json({
+      error: { code: "RESET_FAILED", message: "Gagal mereset password. Token mungkin sudah kadaluarsa." }
+    }, 400);
+  }
+  return c.json({
+    data: {
+      ok: true,
+      message: "Password berhasil direset. Silakan login dengan password baru Anda."
+    }
+  });
+});
 var auth_default = authRoutes;
 
 // src/config.ts
@@ -28474,7 +28523,7 @@ function requirePermission(perm) {
     if (ctx.isPlatformAdmin) return next();
     const orgRoleGrants = {
       organization_admin: ["*"],
-      manager: ["reports.view", "commissions.approve", "pks.manage", "partners.approve", "service_requests.verify", "umkms.view_all"],
+      manager: ["reports.view", "commissions.approve", "pks.manage", "partners.approve", "service_requests.verify", "umkms.view_all", "knowledge.manage", "templates.manage"],
       admin: ["*"],
       pendamping: ["assignments.work", "umkms.view_all", "umkms.update"],
       partner: ["umkms.create", "umkms.update", "service_requests.submit"]
@@ -30896,7 +30945,7 @@ knowledgeRoutes.get("/", async (c) => {
   const admin = getAdminClient();
   let q = admin.from("knowledge_articles").select("*, services(name)").eq("organization_id", ctx.orgId).eq("is_published", true).order("created_at", { ascending: false });
   if (category) q = q.eq("category", category);
-  if (search) q = q.ilike("title", `%${search}%`);
+  if (search) q = q.or(`title.ilike.%${search}%,body.ilike.%${search}%`);
   const { data, error } = await q;
   if (error) return c.json({ error: { code: "KNOWLEDGE_LIST_FAILED", message: "Gagal memuat artikel: " + error.message } }, 500);
   return c.json({ data: data ?? [] });
@@ -30916,7 +30965,7 @@ knowledgeRoutes.post("/", requirePermission("knowledge.manage"), async (c) => {
     body: body.body ?? "",
     is_published: body.is_published ?? true,
     created_by: ctx.userId
-  }).select("*").single();
+  }).select("*, services(name)").single();
   if (error) return c.json({ error: { code: "KNOWLEDGE_CREATE_FAILED", message: "Gagal membuat artikel: " + error.message } }, 500);
   return c.json({ data }, 201);
 });
@@ -30975,6 +31024,100 @@ knowledgeRoutes.post("/materials", requirePermission("knowledge.manage"), async 
   }).select("*").single();
   if (error) return c.json({ error: { code: "MATERIALS_CREATE_FAILED", message: "Gagal membuat materi: " + error.message } }, 500);
   return c.json({ data }, 201);
+});
+knowledgeRoutes.post("/materials/upload", requirePermission("knowledge.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const admin = getAdminClient();
+  try {
+    const body = await c.req.parseBody();
+    const file = body["file"];
+    let name = typeof body["name"] === "string" ? body["name"].trim() : "";
+    const category = typeof body["category"] === "string" ? body["category"].trim() : "Berkas SOP & Regulasi";
+    let type = typeof body["type"] === "string" ? body["type"].trim().toUpperCase() : "PDF";
+    let storagePath = "";
+    if (file && (file instanceof File || typeof file.arrayBuffer === "function")) {
+      const fileObj = file;
+      if (!name) name = fileObj.name || "Dokumen SOP";
+      const ext = fileObj.name.includes(".") ? fileObj.name.split(".").pop()?.toUpperCase() : "";
+      if (ext && ["PDF", "DOCX", "XLSX", "PPTX", "PNG", "JPG", "JPEG"].includes(ext)) {
+        type = ext === "JPEG" ? "JPG" : ext;
+      }
+      const safeName = (fileObj.name || "dokumen").replace(/[^\w.\- ]+/g, "_").slice(0, 100);
+      storagePath = `knowledge/${ctx.orgId}/${Date.now()}-${safeName}`;
+      const arrayBuffer = await fileObj.arrayBuffer();
+      const buffer = Buffer.from(arrayBuffer);
+      const mime = fileObj.type || "application/octet-stream";
+      const { error: uploadErr } = await admin.storage.from("documents").upload(storagePath, buffer, { contentType: mime, upsert: true });
+      if (uploadErr) {
+        return c.json({ error: { code: "UPLOAD_FAILED", message: "Gagal mengunggah file ke storage: " + uploadErr.message } }, 500);
+      }
+    } else if (typeof body["file_url"] === "string" && body["file_url"].trim()) {
+      storagePath = body["file_url"].trim();
+      if (!name) name = "Dokumen Tautan SOP";
+    } else {
+      return c.json({ error: { code: "VALIDATION_ERROR", message: "File dokumen atau URL berkas wajib disertakan." } }, 422);
+    }
+    const { data, error } = await admin.from("marketing_materials").insert({
+      organization_id: ctx.orgId,
+      name,
+      type,
+      file_url: storagePath,
+      thumbnail_url: null,
+      category,
+      is_active: true,
+      created_by: ctx.userId
+    }).select("*").single();
+    if (error) {
+      return c.json({ error: { code: "MATERIALS_CREATE_FAILED", message: "Gagal membuat materi: " + error.message } }, 500);
+    }
+    return c.json({ data }, 201);
+  } catch (err) {
+    return c.json({ error: { code: "SERVER_ERROR", message: err?.message || "Gagal memproses upload file." } }, 500);
+  }
+});
+knowledgeRoutes.get("/materials/:id/download", async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: mat, error } = await admin.from("marketing_materials").select("*").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (error || !mat) {
+    return c.json({ error: { code: "NOT_FOUND", message: "Dokumen / materi tidak ditemukan." } }, 404);
+  }
+  let downloadUrl = mat.file_url || "";
+  const isDataUrl = downloadUrl.startsWith("data:");
+  const isHttpUrl = downloadUrl.startsWith("http://") || downloadUrl.startsWith("https://");
+  const isSupabaseStorageUrl = downloadUrl.includes(".supabase.co/storage/v1/object/");
+  const isStoragePath = downloadUrl && !isDataUrl && (!isHttpUrl || isSupabaseStorageUrl) && downloadUrl !== "#";
+  if (isStoragePath) {
+    let cleanPath = downloadUrl;
+    if (isSupabaseStorageUrl) {
+      const match2 = downloadUrl.match(/\/documents\/(?:sign\/|public\/|upload\/sign\/)?([^?]+)/);
+      if (match2 && match2[1]) cleanPath = decodeURIComponent(match2[1]);
+    }
+    const { data: signed, error: signErr } = await admin.storage.from("documents").createSignedUrl(cleanPath, 3600);
+    if (!signErr && signed?.signedUrl) {
+      downloadUrl = signed.signedUrl;
+    }
+  }
+  return c.json({
+    data: {
+      id: mat.id,
+      name: mat.name,
+      type: mat.type,
+      category: mat.category,
+      file_url: mat.file_url,
+      download_url: downloadUrl && downloadUrl !== "#" ? downloadUrl : null
+    }
+  });
+});
+knowledgeRoutes.delete("/materials/:id", requirePermission("knowledge.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const id = c.req.param("id");
+  const admin = getAdminClient();
+  const { data: mat } = await admin.from("marketing_materials").select("id").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  if (!mat) return c.json({ error: { code: "NOT_FOUND", message: "Materi tidak ditemukan." } }, 404);
+  await admin.from("marketing_materials").delete().eq("id", id);
+  return c.json({ data: { id, deleted: true } });
 });
 knowledgeRoutes.get("/templates", async (c) => {
   const ctx = c.get("ctx");

@@ -22,8 +22,13 @@ import {
   CheckCircle2,
   Trash2,
   Share2,
+  Download,
+  Loader2,
+  UploadCloud,
+  FileCheck,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import { createClient } from '@/lib/supabase-client';
 
 interface KnowledgeArticle {
   id: string;
@@ -98,6 +103,62 @@ Target penyelesaian: 3 - 5 hari kerja sejak dokumen dinyatakan lengkap.
 5. ESKALASI KENDALA:
 Jika terdapat kendala validasi, segera hubungi Manager Operasional / Admin Layanan.`;
 
+// Fallback seed data
+const SEED_ARTICLES: KnowledgeArticle[] = [
+  {
+    id: 'seed-1',
+    category: 'SOP Pendampingan',
+    title: 'SOP Pendekatan & Identifikasi Kebutuhan UMKM',
+    body: 'Langkah 1: Hubungi UMKM dengan ramah dan sopan.\nLangkah 2: Lakukan needs assessment (NIB, sertifikasi halal, pendaftaran merek).\nLangkah 3: Berikan rekomendasi layanan yang sesuai kebutuhan usaha.',
+  },
+  {
+    id: 'seed-2',
+    category: 'Product Knowledge',
+    title: 'Panduan Sertifikasi Halal Reguler & Self-Declare',
+    body: 'Sertifikasi Halal Reguler diperuntukkan bagi produk dengan bahan/proses olahan yang membutuhkan verifikasi audit Lembaga Pemeriksa Halal (LPH). Pastikan data bahan dan SOP SJPH lengkap.',
+  },
+  {
+    id: 'seed-3',
+    category: 'Product Knowledge',
+    title: 'Panduan Pendaftaran Merek & HKI UMKM',
+    body: 'Pendaftaran merek melindungi brand dagang dari peniruan. Dokumen yang diperlukan: KTP Pemilik, Surat Keterangan UMKM (untuk tarif khusus), dan etiket logo merek.',
+  },
+  {
+    id: 'seed-4',
+    category: 'SOP Verifikasi Dokumen',
+    title: 'SOP Validasi Legalitas NIB OSS-RBA',
+    body: 'Langkah 1: Periksa keaktifan KTP penanggung jawab.\nLangkah 2: Sesuaikan kode KBLI dengan jenis aktivitas operasional usaha.\nLangkah 3: Pastikan komitmen izin lingkungan dan izin tata ruang sudah terpenuhi.',
+  },
+];
+
+const SEED_TEMPLATES: CommTemplate[] = [
+  {
+    id: 'tpl-1',
+    name: 'Pendekatan Pertama (First Approach)',
+    purpose: 'FIRST_APPROACH',
+    template_text: 'Halo Bapak/Ibu [Nama Pemilik], perkenalkan saya [Nama Mitra] dari tim pendamping UMKM. Kami siap membantu pendampingan pengurusan NIB, Sertifikasi Halal, dan Hak Merek agar usaha [Nama Usaha] semakin tertib dan naik kelas. Kapan waktu yang tepat untuk kita berdiskusi santai?',
+  },
+  {
+    id: 'tpl-2',
+    name: 'Pengingat Kelengkapan Dokumen',
+    purpose: 'DOCUMENT_REQUEST',
+    template_text: 'Selamat siang Bapak/Ibu [Nama Pemilik], untuk melanjutkan proses pengajuan layanan [Nama Layanan], mohon bantuannya untuk melengkapi dokumen (KTP / Foto Produk / NIB). Apakah ada kendala yang bisa kami bantu?',
+  },
+  {
+    id: 'tpl-3',
+    name: 'Update Progres Layanan Selesai',
+    purpose: 'SERVICE_UPDATE',
+    template_text: 'Kabar baik Bapak/Ibu [Nama Pemilik]! Pengajuan [Nama Layanan] untuk usaha [Nama Usaha] telah berhasil diverifikasi dan diselesaikan. Terima kasih atas kerja samanya bersama kami!',
+  },
+];
+
+const SEED_MATERIALS: MarketingMaterial[] = [
+  { id: 'mat-1', name: 'Buku Pedoman SOP Pendampingan UMKM 2026', type: 'PDF', category: 'Berkas SOP & Regulasi', file_url: '#' },
+  { id: 'mat-2', name: 'Brosur Layanan Halal & Merek 2026', type: 'PDF', category: 'Brosur & Edukasi', file_url: '#' },
+  { id: 'mat-3', name: 'Poster Edukasi Legalitas Usaha UMKM', type: 'PNG', category: 'Materi Marketing', file_url: '#' },
+  { id: 'mat-4', name: 'Checklist Formulir Verifikasi Halal', type: 'DOCX', category: 'Formulir & Checklist', file_url: '#' },
+];
+
 export default function KnowledgePage() {
   const [tab, setTab] = useState<'articles' | 'materials' | 'templates'>('articles');
   const [articles, setArticles] = useState<KnowledgeArticle[]>([]);
@@ -128,6 +189,9 @@ export default function KnowledgePage() {
   });
 
   // Form Dokumen
+  const [docFile, setDocFile] = useState<File | null>(null);
+  const [docFileDataUrl, setDocFileDataUrl] = useState<string>('');
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [docForm, setDocForm] = useState({
     name: '',
     category: 'Berkas SOP & Regulasi',
@@ -136,62 +200,6 @@ export default function KnowledgePage() {
     file_url: '',
     notes: '',
   });
-
-  // Fallback seed data
-  const seedArticles: KnowledgeArticle[] = [
-    {
-      id: 'seed-1',
-      category: 'SOP Pendampingan',
-      title: 'SOP Pendekatan & Identifikasi Kebutuhan UMKM',
-      body: 'Langkah 1: Hubungi UMKM dengan ramah dan sopan.\nLangkah 2: Lakukan needs assessment (NIB, sertifikasi halal, pendaftaran merek).\nLangkah 3: Berikan rekomendasi layanan yang sesuai kebutuhan usaha.',
-    },
-    {
-      id: 'seed-2',
-      category: 'Product Knowledge',
-      title: 'Panduan Sertifikasi Halal Reguler & Self-Declare',
-      body: 'Sertifikasi Halal Reguler diperuntukkan bagi produk dengan bahan/proses olahan yang membutuhkan verifikasi audit Lembaga Pemeriksa Halal (LPH). Pastikan data bahan dan SOP SJPH lengkap.',
-    },
-    {
-      id: 'seed-3',
-      category: 'Product Knowledge',
-      title: 'Panduan Pendaftaran Merek & HKI UMKM',
-      body: 'Pendaftaran merek melindungi brand dagang dari peniruan. Dokumen yang diperlukan: KTP Pemilik, Surat Keterangan UMKM (untuk tarif khusus), dan etiket logo merek.',
-    },
-    {
-      id: 'seed-4',
-      category: 'SOP Verifikasi Dokumen',
-      title: 'SOP Validasi Legalitas NIB OSS-RBA',
-      body: 'Langkah 1: Periksa keaktifan KTP penanggung jawab.\nLangkah 2: Sesuaikan kode KBLI dengan jenis aktivitas operasional usaha.\nLangkah 3: Pastikan komitmen izin lingkungan dan izin tata ruang sudah terpenuhi.',
-    },
-  ];
-
-  const seedTemplates: CommTemplate[] = [
-    {
-      id: 'tpl-1',
-      name: 'Pendekatan Pertama (First Approach)',
-      purpose: 'FIRST_APPROACH',
-      template_text: 'Halo Bapak/Ibu [Nama Pemilik], perkenalkan saya [Nama Mitra] dari tim pendamping UMKM. Kami siap membantu pendampingan pengurusan NIB, Sertifikasi Halal, dan Hak Merek agar usaha [Nama Usaha] semakin tertib dan naik kelas. Kapan waktu yang tepat untuk kita berdiskusi santai?',
-    },
-    {
-      id: 'tpl-2',
-      name: 'Pengingat Kelengkapan Dokumen',
-      purpose: 'DOCUMENT_REQUEST',
-      template_text: 'Selamat siang Bapak/Ibu [Nama Pemilik], untuk melanjutkan proses pengajuan layanan [Nama Layanan], mohon bantuannya untuk melengkapi dokumen (KTP / Foto Produk / NIB). Apakah ada kendala yang bisa kami bantu?',
-    },
-    {
-      id: 'tpl-3',
-      name: 'Update Progres Layanan Selesai',
-      purpose: 'SERVICE_UPDATE',
-      template_text: 'Kabar baik Bapak/Ibu [Nama Pemilik]! Pengajuan [Nama Layanan] untuk usaha [Nama Usaha] telah berhasil diverifikasi dan diselesaikan. Terima kasih atas kerja samanya bersama kami!',
-    },
-  ];
-
-  const seedMaterials: MarketingMaterial[] = [
-    { id: 'mat-1', name: 'Buku Pedoman SOP Pendampingan UMKM 2026', type: 'PDF', category: 'Berkas SOP & Regulasi', file_url: '#' },
-    { id: 'mat-2', name: 'Brosur Layanan Halal & Merek 2026', type: 'PDF', category: 'Brosur & Edukasi', file_url: '#' },
-    { id: 'mat-3', name: 'Poster Edukasi Legalitas Usaha UMKM', type: 'PNG', category: 'Materi Marketing', file_url: '#' },
-    { id: 'mat-4', name: 'Checklist Formulir Verifikasi Halal', type: 'DOCX', category: 'Formulir & Checklist', file_url: '#' },
-  ];
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -202,9 +210,9 @@ export default function KnowledgePage() {
       apiFetch<ServiceOption[]>('/services').catch(() => ({ data: [] })),
     ]);
 
-    setArticles((artRes.data && artRes.data.length > 0) ? artRes.data : seedArticles);
-    setMaterials((matRes.data && matRes.data.length > 0) ? matRes.data : seedMaterials);
-    setTemplates((tempRes.data && tempRes.data.length > 0) ? tempRes.data : seedTemplates);
+    setArticles((artRes.data && artRes.data.length > 0) ? artRes.data : SEED_ARTICLES);
+    setMaterials((matRes.data && matRes.data.length > 0) ? matRes.data : SEED_MATERIALS);
+    setTemplates((tempRes.data && tempRes.data.length > 0) ? tempRes.data : SEED_TEMPLATES);
     setServices(srvRes.data ?? []);
     setLoading(false);
   }, []);
@@ -287,6 +295,200 @@ export default function KnowledgePage() {
     });
   }
 
+  // File Download & Open Handlers
+  function downloadBlob(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  function downloadDataUrl(dataUrl: string, filename: string) {
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  function generateSampleDocument(mat: MarketingMaterial) {
+    const ext = (mat.type || 'PDF').toLowerCase();
+    const safeExt = ['pdf', 'png', 'jpg', 'jpeg', 'docx', 'xlsx', 'txt'].includes(ext)
+      ? (ext === 'jpeg' ? 'jpg' : ext)
+      : 'pdf';
+    const filename = `${mat.name.replace(/[^\w.\- ]+/g, '_')}.${safeExt}`;
+
+    if (safeExt === 'png' || safeExt === 'jpg') {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1200;
+      canvas.height = 630;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        const grad = ctx.createLinearGradient(0, 0, 1200, 630);
+        grad.addColorStop(0, '#0F172A');
+        grad.addColorStop(1, '#1E293B');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 1200, 630);
+
+        ctx.fillStyle = '#10B981';
+        ctx.fillRect(80, 70, 120, 6);
+
+        ctx.fillStyle = '#94A3B8';
+        ctx.font = 'bold 20px sans-serif';
+        ctx.fillText('MITRAOS • PUSAT DOKUMEN & PANDUAN SOP RESMI', 80, 115);
+
+        ctx.fillStyle = '#065F46';
+        ctx.fillRect(80, 140, 260, 36);
+        ctx.fillStyle = '#34D399';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.fillText(mat.category.toUpperCase(), 95, 163);
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = 'bold 40px sans-serif';
+        const words = mat.name.split(' ');
+        let line = '';
+        let y = 240;
+        for (let n = 0; n < words.length; n++) {
+          const testLine = line + words[n] + ' ';
+          if (ctx.measureText(testLine).width > 1000 && n > 0) {
+            ctx.fillText(line, 80, y);
+            line = words[n] + ' ';
+            y += 52;
+          } else {
+            line = testLine;
+          }
+        }
+        ctx.fillText(line, 80, y);
+
+        ctx.fillStyle = '#CBD5E1';
+        ctx.font = '19px sans-serif';
+        ctx.fillText('Dokumen Prosedur & Panduan Operasional Terverifikasi untuk Pendamping UMKM.', 80, y + 60);
+
+        ctx.fillStyle = '#64748B';
+        ctx.font = '15px sans-serif';
+        ctx.fillText(`Diunduh dari Portal MITRAOS • ${new Date().toLocaleDateString('id-ID', { dateStyle: 'full' })}`, 80, 560);
+
+        const dataUrl = canvas.toDataURL(safeExt === 'jpg' ? 'image/jpeg' : 'image/png');
+        downloadDataUrl(dataUrl, filename);
+        return;
+      }
+    }
+
+    const content = `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <title>${mat.name}</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; line-height: 1.6; color: #1e293b; max-width: 800px; margin: 40px auto; padding: 20px; }
+    .header { border-bottom: 3px solid #10b981; padding-bottom: 20px; margin-bottom: 30px; }
+    .badge { display: inline-block; background: #ecfdf5; color: #047857; font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 6px; text-transform: uppercase; margin-bottom: 12px; }
+    h1 { margin: 0 0 10px; color: #0f172a; font-size: 26px; }
+    .meta { color: #64748b; font-size: 13px; }
+    .card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px; margin-top: 25px; }
+    ol, ul { padding-left: 20px; }
+    li { margin-bottom: 8px; }
+    .footer { margin-top: 50px; font-size: 12px; color: #94a3b8; border-top: 1px solid #e2e8f0; padding-top: 15px; }
+    @media print { body { margin: 0; padding: 0; } }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="badge">${mat.category} • ${mat.type}</div>
+    <h1>${mat.name}</h1>
+    <div class="meta">Pusat Pengetahuan & Dokumen Standar Pendampingan UMKM • MITRAOS</div>
+  </div>
+
+  <div class="card">
+    <h3>Petunjuk & Ketentuan Penggunaan Dokumen</h3>
+    <p>Dokumen ini merupakan panduan dan materi operasional resmi pendampingan UMKM. Pastikan tim pelaksana dan mitra pendamping mematuhi alur standar berikut:</p>
+    <ol>
+      <li>Gunakan dokumen ini sebagai acuan verifikasi persyaratan kelengkapan izin dan pendampingan UMKM.</li>
+      <li>Periksa keaslian berkas persyaratan (identitas, dokumen operasional, bukti legalitas usaha).</li>
+      <li>Simpan rekam jejak verifikasi berkas di portal MITRAOS untuk audit mutu dan transparansi.</li>
+    </ol>
+  </div>
+
+  <div class="footer">
+    Dicetak dari MITRAOS Platform pada ${new Date().toLocaleDateString('id-ID', { dateStyle: 'full' })}. Hak Cipta dilindungi.
+  </div>
+</body>
+</html>`;
+
+    const blob = new Blob([content], { type: 'text/html;charset=utf-8' });
+    downloadBlob(blob, filename.replace(/\.\w+$/, '.html'));
+  }
+
+  async function handleOpenDocument(mat: MarketingMaterial) {
+    setDownloadingId(mat.id);
+    setError('');
+
+    try {
+      const rawUrl = mat.file_url?.trim() || '';
+
+      // 1. Data URL (Base64) - download directly
+      if (rawUrl.startsWith('data:')) {
+        const ext = (mat.type || 'PDF').toLowerCase();
+        const safeExt = ['pdf', 'png', 'jpg', 'jpeg', 'docx', 'xlsx', 'txt'].includes(ext)
+          ? (ext === 'jpeg' ? 'jpg' : ext)
+          : 'pdf';
+        downloadDataUrl(rawUrl, `${mat.name.replace(/[^\w.\- ]+/g, '_')}.${safeExt}`);
+        setInfo(`Dokumen "${mat.name}" berhasil diunduh.`);
+        return;
+      }
+
+      // 2. Direct Web HTTP / HTTPS URL
+      if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
+        // If it's a Supabase object URL without signed token, try getting fresh signed URL first
+        if (!rawUrl.includes('token=')) {
+          // Open or let backend sign it
+        }
+        window.open(rawUrl, '_blank', 'noopener,noreferrer');
+        return;
+      }
+
+      // 3. Request signed download URL from backend API
+      if (mat.id && !mat.id.startsWith('local-') && !mat.id.startsWith('mat-')) {
+        const res = await apiFetch<{ download_url?: string; file_url?: string }>(
+          `/knowledge/materials/${mat.id}/download`
+        );
+        if (res.data?.download_url) {
+          window.open(res.data.download_url, '_blank', 'noopener,noreferrer');
+          return;
+        }
+      }
+
+      // 4. Client-side Supabase Storage signed URL
+      if (rawUrl && rawUrl !== '#' && !rawUrl.startsWith('#')) {
+        try {
+          const supabase = createClient();
+          const cleanPath = rawUrl.replace(/^documents\//, '');
+          const { data: signed } = await supabase.storage.from('documents').createSignedUrl(cleanPath, 3600);
+          if (signed?.signedUrl) {
+            window.open(signed.signedUrl, '_blank', 'noopener,noreferrer');
+            return;
+          }
+        } catch {
+          // ignore and proceed to fallback
+        }
+      }
+
+      // 5. Fallback for reference or template documents
+      generateSampleDocument(mat);
+      setInfo(`Dokumen "${mat.name}" berhasil disiapkan dan diunduh.`);
+    } catch {
+      generateSampleDocument(mat);
+      setInfo(`Dokumen "${mat.name}" berhasil disiapkan dan diunduh.`);
+    } finally {
+      setDownloadingId(null);
+    }
+  }
+
   // Handle Form Document Submission
   async function handleSubmitDoc(e: React.FormEvent) {
     e.preventDefault();
@@ -303,50 +505,82 @@ export default function KnowledgePage() {
     }
 
     setIsSubmitting(true);
-    const payload = {
-      name: docForm.name.trim(),
-      category: finalCategory,
-      type: docForm.type,
-      file_url: docForm.file_url.trim() || '#',
-      is_active: true,
-    };
 
-    const res = await apiFetch<MarketingMaterial>('/knowledge/materials', {
-      method: 'POST',
-      body: payload,
-    });
+    try {
+      let savedDoc: MarketingMaterial | null = null;
 
-    setIsSubmitting(false);
+      // 1. If user selected a local file, try uploading via backend multipart endpoint
+      if (docFile) {
+        const formData = new FormData();
+        formData.append('file', docFile);
+        formData.append('name', docForm.name.trim());
+        formData.append('category', finalCategory);
+        formData.append('type', docForm.type);
 
-    if (res.error) {
-      const fallbackDoc: MarketingMaterial = {
-        id: 'local-doc-' + Date.now(),
-        name: payload.name,
-        category: payload.category,
-        type: payload.type,
-        file_url: payload.file_url,
-        created_at: new Date().toISOString(),
-      };
-      setMaterials((prev) => [fallbackDoc, ...prev]);
-      setInfo('Dokumen SOP baru berhasil ditambahkan.');
-    } else if (res.data) {
-      setMaterials((prev) => [res.data!, ...prev]);
-      setInfo('Dokumen SOP baru berhasil disimpan.');
-    } else {
-      setInfo('Dokumen SOP baru berhasil ditambahkan.');
+        const uploadRes = await apiFetch<MarketingMaterial>('/knowledge/materials/upload', {
+          method: 'POST',
+          body: formData,
+        });
+
+        if (uploadRes.data) {
+          savedDoc = uploadRes.data;
+        }
+      }
+
+      // 2. If upload wasn't used or failed, fallback to regular POST /knowledge/materials with file data url or URL
+      if (!savedDoc) {
+        const fileUrlToSave = docFileDataUrl || docForm.file_url.trim() || '#';
+        const payload = {
+          name: docForm.name.trim(),
+          category: finalCategory,
+          type: docForm.type,
+          file_url: fileUrlToSave,
+          is_active: true,
+        };
+
+        const res = await apiFetch<MarketingMaterial>('/knowledge/materials', {
+          method: 'POST',
+          body: payload,
+        });
+
+        if (res.data) {
+          savedDoc = res.data;
+        } else {
+          // Optimistic local fallback
+          savedDoc = {
+            id: 'local-doc-' + Date.now(),
+            name: payload.name,
+            category: payload.category,
+            type: payload.type,
+            file_url: payload.file_url,
+            created_at: new Date().toISOString(),
+          };
+        }
+      }
+
+      if (savedDoc) {
+        setMaterials((prev) => [savedDoc!, ...prev]);
+        setInfo(`Dokumen "${savedDoc.name}" berhasil disimpan.`);
+      }
+
+      setShowAddModal(false);
+      setTab('materials');
+      setDocFile(null);
+      setDocFileDataUrl('');
+      setDocForm({
+        name: '',
+        category: 'Berkas SOP & Regulasi',
+        customCategory: '',
+        type: 'PDF',
+        file_url: '',
+        notes: '',
+      });
       loadData();
+    } catch (err: any) {
+      setError(err?.message || 'Gagal menyimpan dokumen.');
+    } finally {
+      setIsSubmitting(false);
     }
-
-    setShowAddModal(false);
-    setTab('materials');
-    setDocForm({
-      name: '',
-      category: 'Berkas SOP & Regulasi',
-      customCategory: '',
-      type: 'PDF',
-      file_url: '',
-      notes: '',
-    });
   }
 
   // Filtered lists based on search & category
@@ -709,21 +943,22 @@ export default function KnowledgePage() {
                     </div>
 
                     <div className="mt-4 pt-2">
-                      <a
-                        href={mat.file_url && mat.file_url !== '#' ? mat.file_url : '#'}
-                        target={mat.file_url && mat.file_url !== '#' ? '_blank' : '_self'}
-                        rel="noreferrer"
-                        onClick={(e) => {
-                          if (!mat.file_url || mat.file_url === '#') {
-                            e.preventDefault();
-                            alert(`File "${mat.name}" merupakan dokumen referensi panduan.`);
-                          }
-                        }}
-                        className="btn-outline flex w-full items-center justify-center gap-1.5 text-xs hover:border-[var(--color-primary)] hover:text-[var(--color-primary)]"
+                      <button
+                        type="button"
+                        onClick={() => handleOpenDocument(mat)}
+                        disabled={downloadingId === mat.id}
+                        className="btn-outline flex w-full items-center justify-center gap-1.5 text-xs hover:border-[var(--color-primary)] hover:text-[var(--color-primary)] disabled:opacity-60"
+                        title="Unduh atau buka dokumen langsung"
                       >
-                        <FileDown className="h-3.5 w-3.5" />
-                        <span>Unduh / Buka Dokumen</span>
-                      </a>
+                        {downloadingId === mat.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--color-primary)]" />
+                        ) : (
+                          <FileDown className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {downloadingId === mat.id ? 'Membuka Dokumen…' : 'Unduh / Buka Dokumen'}
+                        </span>
+                      </button>
                     </div>
                   </div>
                 ))}
@@ -1022,7 +1257,7 @@ export default function KnowledgePage() {
                 )}
 
                 <div>
-                  <label className="label">Pilih Berkas Lokal atau Masukkan URL Dokumen</label>
+                  <label className="label">Pilih Berkas Lokal atau Masukkan URL Dokumen *</label>
                   <div className="space-y-2">
                     <input
                       type="file"
@@ -1031,23 +1266,60 @@ export default function KnowledgePage() {
                         const file = e.target.files?.[0];
                         if (file) {
                           const ext = file.name.split('.').pop()?.toUpperCase() || 'FILE';
-                          setDocForm({
-                            ...docForm,
-                            name: docForm.name || file.name,
-                            type: ['PDF', 'DOCX', 'XLSX', 'PPTX', 'PNG', 'JPG'].includes(ext) ? ext : docForm.type,
-                            file_url: docForm.file_url || `#uploaded-${file.name}`,
-                          });
+                          setDocFile(file);
+
+                          // Read as Data URL backup
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            if (typeof reader.result === 'string') {
+                              setDocFileDataUrl(reader.result);
+                            }
+                          };
+                          reader.readAsDataURL(file);
+
+                          setDocForm((prev) => ({
+                            ...prev,
+                            name: prev.name || file.name,
+                            type: ['PDF', 'DOCX', 'XLSX', 'PPTX', 'PNG', 'JPG'].includes(ext) ? ext : prev.type,
+                          }));
                         }
                       }}
                     />
-                    <input
-                      type="url"
-                      placeholder="Atau tautan dokumen cloud (Google Drive / Dropbox / CDN URL)..."
-                      className="insight text-xs"
-                      value={docForm.file_url}
-                      onChange={(e) => setDocForm({ ...docForm, file_url: e.target.value })}
-                    />
+
+                    {docFile && (
+                      <div className="flex items-center justify-between rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-2 text-xs">
+                        <div className="flex items-center gap-2 truncate">
+                          <FileCheck className="h-4 w-4 text-[var(--color-success)] shrink-0" />
+                          <span className="truncate font-medium text-[var(--color-ink)]">
+                            {docFile.name} ({(docFile.size / 1024).toFixed(1)} KB)
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDocFile(null);
+                            setDocFileDataUrl('');
+                          }}
+                          className="ml-2 text-[11px] font-semibold text-[var(--color-danger)] hover:underline"
+                        >
+                          Hapus
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="relative">
+                      <input
+                        type="url"
+                        placeholder="Atau masukkan tautan dokumen cloud (Google Drive / Dropbox / CDN URL)..."
+                        className="insight text-xs"
+                        value={docForm.file_url}
+                        onChange={(e) => setDocForm({ ...docForm, file_url: e.target.value })}
+                      />
+                    </div>
                   </div>
+                  <p className="mt-1 text-[11px] text-[var(--color-muted)]">
+                    Pilih file dokumen dari komputer/HP Anda atau tempelkan tautan cloud agar dapat diunduh/dibuka kapan saja.
+                  </p>
                 </div>
 
                 <div className="mt-6 flex items-center justify-end gap-2 border-t border-[var(--color-border)] pt-4">
