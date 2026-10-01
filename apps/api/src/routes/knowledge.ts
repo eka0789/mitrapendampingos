@@ -21,7 +21,7 @@ knowledgeRoutes.get('/', async (c) => {
     .order('created_at', { ascending: false });
 
   if (category) q = q.eq('category', category);
-  if (search) q = q.ilike('title', `%${search}%`);
+  if (search) q = q.or(`title.ilike.%${search}%,body.ilike.%${search}%`);
 
   const { data, error } = await q;
   if (error) return c.json({ error: { code: 'KNOWLEDGE_LIST_FAILED', message: 'Gagal memuat artikel: ' + error.message } }, 500);
@@ -45,7 +45,7 @@ knowledgeRoutes.post('/', requirePermission('knowledge.manage'), async (c) => {
     body: body.body ?? '',
     is_published: body.is_published ?? true,
     created_by: ctx.userId,
-  }).select('*').single();
+  }).select('*, services(name)').single();
 
   if (error) return c.json({ error: { code: 'KNOWLEDGE_CREATE_FAILED', message: 'Gagal membuat artikel: ' + error.message } }, 500);
   return c.json({ data }, 201);
@@ -126,6 +126,16 @@ knowledgeRoutes.post('/materials', requirePermission('knowledge.manage'), async 
 
   if (error) return c.json({ error: { code: 'MATERIALS_CREATE_FAILED', message: 'Gagal membuat materi: ' + error.message } }, 500);
   return c.json({ data }, 201);
+});
+
+knowledgeRoutes.delete('/materials/:id', requirePermission('knowledge.manage'), async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const admin = getAdminClient();
+  const { data: mat } = await admin.from('marketing_materials').select('id').eq('id', id).eq('organization_id', ctx.orgId).maybeSingle();
+  if (!mat) return c.json({ error: { code: 'NOT_FOUND', message: 'Materi tidak ditemukan.' } }, 404);
+  await admin.from('marketing_materials').delete().eq('id', id);
+  return c.json({ data: { id, deleted: true } });
 });
 
 // --- Communication Templates (WhatsApp & Chat Scripts) ---
