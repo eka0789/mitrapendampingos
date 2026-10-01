@@ -255,6 +255,77 @@ knowledgeRoutes.delete('/materials/:id', requirePermission('knowledge.manage'), 
   return c.json({ data: { id, deleted: true } });
 });
 
+// Update marketing material / document
+knowledgeRoutes.patch('/materials/:id', requirePermission('knowledge.manage'), async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const admin = getAdminClient();
+
+  const { data: mat } = await admin
+    .from('marketing_materials')
+    .select('id, file_url')
+    .eq('id', id)
+    .eq('organization_id', ctx.orgId)
+    .maybeSingle();
+
+  if (!mat) return c.json({ error: { code: 'NOT_FOUND', message: 'Materi / dokumen tidak ditemukan.' } }, 404);
+
+  const contentType = c.req.header('content-type') || '';
+  const patch: Record<string, unknown> = {};
+
+  if (contentType.includes('multipart/form-data')) {
+    const body = await c.req.parseBody();
+    if (typeof body['name'] === 'string' && body['name'].trim()) patch['name'] = body['name'].trim();
+    if (typeof body['category'] === 'string') patch['category'] = body['category'].trim();
+    if (typeof body['type'] === 'string') patch['type'] = body['type'].trim().toUpperCase();
+    if (typeof body['file_url'] === 'string') patch['file_url'] = body['file_url'].trim();
+    if (body['is_active'] !== undefined) patch['is_active'] = body['is_active'] === 'true';
+
+    const file = body['file'];
+    if (file && (file instanceof File || typeof (file as any).arrayBuffer === 'function')) {
+      const fileObj = file as File;
+      const ext = fileObj.name.includes('.') ? fileObj.name.split('.').pop()?.toUpperCase() : '';
+      if (ext && ['PDF', 'DOCX', 'XLSX', 'PPTX', 'PNG', 'JPG', 'JPEG', 'WEBP', 'TXT', 'CSV'].includes(ext)) {
+        patch['type'] = ext === 'JPEG' ? 'JPG' : ext;
+      }
+      const safeName = (fileObj.name || 'dokumen').replace(/[^\w.\- ]+/g, '_').slice(0, 100);
+      const storagePath = `knowledge/${ctx.orgId}/${Date.now()}-${safeName}`;
+      const arrayBuffer = await fileObj.arrayBuffer();
+      const buffer = Buffer.from(arrayBuffer);
+      const mime = fileObj.type || 'application/octet-stream';
+
+      const { error: uploadErr } = await admin.storage
+        .from('documents')
+        .upload(storagePath, buffer, { contentType: mime, upsert: true });
+
+      if (uploadErr) {
+        return c.json({ error: { code: 'UPLOAD_FAILED', message: 'Gagal mengunggah berkas baru: ' + uploadErr.message } }, 500);
+      }
+      patch['file_url'] = storagePath;
+    }
+  } else {
+    const body = await c.req.json().catch(() => ({}));
+    const editable = ['name', 'type', 'category', 'file_url', 'thumbnail_url', 'is_active'];
+    for (const k of editable) {
+      if (body[k] !== undefined) patch[k] = body[k];
+    }
+  }
+
+  if (Object.keys(patch).length === 0) return c.json({ data: { id, noop: true } });
+
+  patch['updated_at'] = new Date().toISOString();
+
+  const { data, error } = await admin
+    .from('marketing_materials')
+    .update(patch)
+    .eq('id', id)
+    .select('*')
+    .single();
+
+  if (error) return c.json({ error: { code: 'MATERIALS_UPDATE_FAILED', message: 'Gagal memperbarui materi: ' + error.message } }, 500);
+  return c.json({ data });
+});
+
 // --- Communication Templates (WhatsApp & Chat Scripts) ---
 knowledgeRoutes.get('/templates', async (c) => {
   const ctx = c.get('ctx');
@@ -295,6 +366,62 @@ knowledgeRoutes.post('/templates', requirePermission('templates.manage'), async 
 
   if (error) return c.json({ error: { code: 'TEMPLATE_CREATE_FAILED', message: 'Gagal membuat template: ' + error.message } }, 500);
   return c.json({ data }, 201);
+});
+
+// Update communication template
+knowledgeRoutes.patch('/templates/:id', requirePermission('templates.manage'), async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const admin = getAdminClient();
+
+  const { data: tpl } = await admin
+    .from('communication_templates')
+    .select('id')
+    .eq('id', id)
+    .eq('organization_id', ctx.orgId)
+    .maybeSingle();
+
+  if (!tpl) return c.json({ error: { code: 'NOT_FOUND', message: 'Template tidak ditemukan.' } }, 404);
+
+  const editable = ['name', 'purpose', 'template_text', 'is_active'];
+  const patch: Record<string, unknown> = {};
+  for (const k of editable) {
+    if (body[k] !== undefined) patch[k] = body[k];
+  }
+
+  if (Object.keys(patch).length === 0) return c.json({ data: { id, noop: true } });
+
+  patch['updated_at'] = new Date().toISOString();
+
+  const { data, error } = await admin
+    .from('communication_templates')
+    .update(patch)
+    .eq('id', id)
+    .select('*')
+    .single();
+
+  if (error) return c.json({ error: { code: 'TEMPLATE_UPDATE_FAILED', message: 'Gagal memperbarui template: ' + error.message } }, 500);
+  return c.json({ data });
+});
+
+// Delete communication template
+knowledgeRoutes.delete('/templates/:id', requirePermission('templates.manage'), async (c) => {
+  const ctx = c.get('ctx');
+  const id = c.req.param('id');
+  const admin = getAdminClient();
+
+  const { data: tpl } = await admin
+    .from('communication_templates')
+    .select('id')
+    .eq('id', id)
+    .eq('organization_id', ctx.orgId)
+    .maybeSingle();
+
+  if (!tpl) return c.json({ error: { code: 'NOT_FOUND', message: 'Template tidak ditemukan.' } }, 404);
+
+  await admin.from('communication_templates').delete().eq('id', id);
+  return c.json({ data: { id, deleted: true } });
 });
 
 export default knowledgeRoutes;

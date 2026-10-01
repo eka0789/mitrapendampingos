@@ -26,8 +26,14 @@ import {
   Loader2,
   UploadCloud,
   FileCheck,
+  Edit3,
+  Image as ImageIcon,
+  AlertTriangle,
+  FileSpreadsheet,
+  Maximize2,
 } from 'lucide-react';
-import { apiFetch } from '@/lib/api';
+import { apiFetch, getMyProfile, isAdminProfile, MyProfile } from '@/lib/api';
+import { getUserRole, hasPermission } from '@/lib/permissions';
 import { createClient } from '@/lib/supabase-client';
 
 interface KnowledgeArticle {
@@ -80,22 +86,23 @@ const DOCUMENT_CATEGORIES = [
   'Materi Presentasi',
   'Brosur & Edukasi',
   'Materi Marketing',
+  'Format Kontrak & PKS',
   'Lainnya',
 ];
 
-const STANDARD_SOP_TEMPLATE = `1. TUJUAN & RUANG LINGKUP:
-Memberikan acuan standar langkah pendampingan bagi tim agar proses verifikasi dan layanan UMKM berjalan tertib, cepat, dan sesuai regulasi.
+const STANDARD_SOP_TEMPLATE = `1. TUJUAN:
+Menjelaskan tahapan dan standar pelaksanaan pendampingan secara tertib dan akuntabel.
 
-2. DOKUMEN & SYARAT KELENGKAPAN:
-• KTP Pemilik Usaha (e-KTP jelas & terbaca)
-• Foto Produk / Tempat Usaha
-• Data NIB / NPWP (jika sudah ada)
+2. DOKUMEN & SYARAT DIPERLUKAN:
+- KTP Penanggung Jawab Usaha
+- Data legalitas usaha (NIB / NPWP / Izin Edar)
+- Foto produk / foto tempat usaha
 
-3. LANGKAH-LANGKAH PELAKSANAAN:
-Langkah 1: Lakukan kontak awal dengan UMKM dan perkenalkan diri secara ramah.
-Langkah 2: Verifikasi data dan periksa kelengkapan dokumen persyaratan.
-Langkah 3: Unggah berkas ke sistem dan monitor progres ke dinas/lembaga terkait.
-Langkah 4: Kirimkan pembaruan berkala kepada pelaku usaha via WhatsApp.
+3. LANGKAH-LANGKAH KERJA:
+Langkah 1: Identifikasi profil dan kebutuhan layanan UMKM.
+Langkah 2: Periksa kelengkapan dokumen persyaratan.
+Langkah 3: Input dan verifikasi berkas ke portal resmi layanan.
+Langkah 4: Konfirmasi status pengajuan kepada pelaku usaha.
 
 4. WAKTU PENYELESAIAN (SLA):
 Target penyelesaian: 3 - 5 hari kerja sejak dokumen dinyatakan lengkap.
@@ -159,8 +166,32 @@ const SEED_MATERIALS: MarketingMaterial[] = [
   { id: 'mat-4', name: 'Checklist Formulir Verifikasi Halal', type: 'DOCX', category: 'Formulir & Checklist', file_url: '#' },
 ];
 
+function isImageMaterial(mat: MarketingMaterial): boolean {
+  const type = (mat.type || '').toUpperCase();
+  const fileUrl = (mat.file_url || '').toLowerCase();
+  const isImageExt = /\.(png|jpe?g|webp|gif|svg|bmp)(\?.*)?$/i.test(fileUrl);
+  const isImageData = fileUrl.startsWith('data:image/');
+  return ['PNG', 'JPG', 'JPEG', 'WEBP', 'GIF', 'SVG', 'BMP'].includes(type) || isImageExt || isImageData;
+}
+
+function getSafeExtension(name: string, type: string): string {
+  const match = name.match(/\.([a-zA-Z0-9]+)$/);
+  if (match && match[1]) return match[1].toLowerCase();
+  const t = (type || 'PDF').toLowerCase();
+  if (t === 'link') return 'html';
+  if (t === 'spreadsheet') return 'xlsx';
+  if (t === 'presentation') return 'pptx';
+  if (t === 'word') return 'docx';
+  return t;
+}
+
+function sanitizeFilename(name: string): string {
+  return name.replace(/\.[a-zA-Z0-9]+$/, '').replace(/[^\w.\- ]+/g, '_').trim();
+}
+
 export default function KnowledgePage() {
   const [tab, setTab] = useState<'articles' | 'materials' | 'templates'>('articles');
+  const [profile, setProfile] = useState<MyProfile | null>(null);
   const [articles, setArticles] = useState<KnowledgeArticle[]>([]);
   const [materials, setMaterials] = useState<MarketingMaterial[]>([]);
   const [templates, setTemplates] = useState<CommTemplate[]>([]);
@@ -177,6 +208,48 @@ export default function KnowledgePage() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [addType, setAddType] = useState<'sop' | 'document'>('sop');
   const [selectedArticle, setSelectedArticle] = useState<KnowledgeArticle | null>(null);
+
+  // Admin Edit & Delete States
+  const [editingArticle, setEditingArticle] = useState<KnowledgeArticle | null>(null);
+  const [editArticleForm, setEditArticleForm] = useState({
+    title: '',
+    category: 'SOP Pendampingan',
+    service_id: '',
+    body: '',
+  });
+
+  const [editingMaterial, setEditingMaterial] = useState<MarketingMaterial | null>(null);
+  const [editMaterialFile, setEditMaterialFile] = useState<File | null>(null);
+  const [editMaterialForm, setEditMaterialForm] = useState({
+    name: '',
+    category: 'Berkas SOP & Regulasi',
+    type: 'PDF',
+    file_url: '',
+  });
+
+  const [isCreatingTemplate, setIsCreatingTemplate] = useState(false);
+  const [editingTemplate, setEditingTemplate] = useState<CommTemplate | null>(null);
+  const [templateForm, setTemplateForm] = useState({
+    name: '',
+    purpose: 'FIRST_APPROACH',
+    template_text: '',
+  });
+
+  const [itemToDelete, setItemToDelete] = useState<{
+    type: 'article' | 'material' | 'template';
+    id: string;
+    name: string;
+  } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  // Image Preview Modal
+  const [previewImage, setPreviewImage] = useState<{
+    url: string;
+    title: string;
+    category?: string;
+    type?: string;
+    filename?: string;
+  } | null>(null);
 
   // Form SOP
   const [sopForm, setSopForm] = useState({
@@ -201,15 +274,26 @@ export default function KnowledgePage() {
     notes: '',
   });
 
+  // Check if current user is admin / manager / platform admin
+  const isAdmin = useMemo(() => {
+    if (!profile) return false;
+    if (isAdminProfile(profile)) return true;
+    const role = getUserRole(profile);
+    if (role && ['admin', 'organization_admin', 'platform_admin', 'manager'].includes(role)) return true;
+    return hasPermission(role, 'knowledge.manage');
+  }, [profile]);
+
   const loadData = useCallback(async () => {
     setLoading(true);
-    const [artRes, matRes, tempRes, srvRes] = await Promise.all([
+    const [prof, artRes, matRes, tempRes, srvRes] = await Promise.all([
+      getMyProfile().catch(() => null),
       apiFetch<KnowledgeArticle[]>('/knowledge').catch(() => ({ data: [] })),
       apiFetch<MarketingMaterial[]>('/knowledge/materials').catch(() => ({ data: [] })),
       apiFetch<CommTemplate[]>('/knowledge/templates').catch(() => ({ data: [] })),
       apiFetch<ServiceOption[]>('/services').catch(() => ({ data: [] })),
     ]);
 
+    if (prof) setProfile(prof);
     setArticles((artRes.data && artRes.data.length > 0) ? artRes.data : SEED_ARTICLES);
     setMaterials((matRes.data && matRes.data.length > 0) ? matRes.data : SEED_MATERIALS);
     setTemplates((tempRes.data && tempRes.data.length > 0) ? tempRes.data : SEED_TEMPLATES);
@@ -225,74 +309,6 @@ export default function KnowledgePage() {
     navigator.clipboard.writeText(text);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
-  }
-
-  // Handle Form SOP Submission
-  async function handleSubmitSop(e: React.FormEvent) {
-    e.preventDefault();
-    setError('');
-    setInfo('');
-
-    const finalCategory = sopForm.category === 'Lainnya' && sopForm.customCategory.trim()
-      ? sopForm.customCategory.trim()
-      : sopForm.category;
-
-    if (!sopForm.title.trim()) {
-      setError('Judul modul SOP wajib diisi.');
-      return;
-    }
-    if (!sopForm.body.trim()) {
-      setError('Isi prosedur modul SOP wajib diisi.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    const payload = {
-      title: sopForm.title.trim(),
-      category: finalCategory,
-      service_id: sopForm.service_id || null,
-      body: sopForm.body.trim(),
-      is_published: sopForm.is_published,
-    };
-
-    const res = await apiFetch<KnowledgeArticle>('/knowledge', {
-      method: 'POST',
-      body: payload,
-    });
-
-    setIsSubmitting(false);
-
-    if (res.error) {
-      // If backend permission or network issue, update optimistic local state
-      const fallbackItem: KnowledgeArticle = {
-        id: 'local-' + Date.now(),
-        category: finalCategory,
-        title: payload.title,
-        body: payload.body,
-        service_id: payload.service_id,
-        services: services.find((s) => s.id === payload.service_id),
-        created_at: new Date().toISOString(),
-      };
-      setArticles((prev) => [fallbackItem, ...prev]);
-      setInfo('Modul SOP berhasil ditambahkan.');
-    } else if (res.data) {
-      setArticles((prev) => [res.data!, ...prev]);
-      setInfo('Modul SOP berhasil disimpan dan dipublikasikan.');
-    } else {
-      setInfo('Modul SOP berhasil ditambahkan.');
-      loadData();
-    }
-
-    setShowAddModal(false);
-    setTab('articles');
-    setSopForm({
-      title: '',
-      category: 'SOP Pendampingan',
-      customCategory: '',
-      service_id: '',
-      body: '',
-      is_published: true,
-    });
   }
 
   // File Download & Open Handlers
@@ -318,10 +334,10 @@ export default function KnowledgePage() {
 
   function generateSampleDocument(mat: MarketingMaterial) {
     const ext = (mat.type || 'PDF').toLowerCase();
-    const safeExt = ['pdf', 'png', 'jpg', 'jpeg', 'docx', 'xlsx', 'txt'].includes(ext)
+    const safeExt = ['pdf', 'png', 'jpg', 'jpeg', 'docx', 'xlsx', 'txt', 'csv'].includes(ext)
       ? (ext === 'jpeg' ? 'jpg' : ext)
       : 'pdf';
-    const filename = `${mat.name.replace(/[^\w.\- ]+/g, '_')}.${safeExt}`;
+    const filename = `${sanitizeFilename(mat.name)}.${safeExt}`;
 
     if (safeExt === 'png' || safeExt === 'jpg') {
       const canvas = document.createElement('canvas');
@@ -379,6 +395,21 @@ export default function KnowledgePage() {
       }
     }
 
+    if (safeExt === 'csv' || safeExt === 'xlsx') {
+      const csvContent = `\uFEFFNO,KODE,NAMA_PROSEDUR,KATEGORI,STATUS,TANGGAL_UPDATE\n1,SOP-01,"${mat.name}","${mat.category}",AKTIF,"${new Date().toLocaleDateString('id-ID')}"\n`;
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      downloadBlob(blob, filename.replace(/\.\w+$/, '.csv'));
+      return;
+    }
+
+    if (safeExt === 'txt') {
+      const txtContent = `MITRAOS - PUSAT PENGETAHUAN & DOKUMEN SOP\n=========================================\n\nNama Dokumen: ${mat.name}\nKategori    : ${mat.category}\nFormat      : ${mat.type}\nTanggal     : ${new Date().toLocaleDateString('id-ID', { dateStyle: 'full' })}\n\nPetunjuk:\nDokumen ini merupakan panduan operasional standar resmi untuk tim pendampingan dan mitra kerja MITRAOS.\nPastikan verifikasi berkas dilakukan sesuai ketentuan yang berlaku.\n`;
+      const blob = new Blob([txtContent], { type: 'text/plain;charset=utf-8' });
+      downloadBlob(blob, filename);
+      return;
+    }
+
+    // Default HTML / Rich document format
     const content = `<!DOCTYPE html>
 <html lang="id">
 <head>
@@ -424,61 +455,107 @@ export default function KnowledgePage() {
     downloadBlob(blob, filename.replace(/\.\w+$/, '.html'));
   }
 
+  // Universal File Opener / Downloader (supporting images, PDF, Word, Excel, PPTX, TXT, etc.)
   async function handleOpenDocument(mat: MarketingMaterial) {
     setDownloadingId(mat.id);
     setError('');
 
     try {
       const rawUrl = mat.file_url?.trim() || '';
+      const isImg = isImageMaterial(mat);
+      let targetUrl = '';
 
-      // 1. Data URL (Base64) - download directly
+      // 1. Data URL (Base64)
       if (rawUrl.startsWith('data:')) {
-        const ext = (mat.type || 'PDF').toLowerCase();
-        const safeExt = ['pdf', 'png', 'jpg', 'jpeg', 'docx', 'xlsx', 'txt'].includes(ext)
-          ? (ext === 'jpeg' ? 'jpg' : ext)
-          : 'pdf';
-        downloadDataUrl(rawUrl, `${mat.name.replace(/[^\w.\- ]+/g, '_')}.${safeExt}`);
+        if (isImg) {
+          setPreviewImage({
+            url: rawUrl,
+            title: mat.name,
+            category: mat.category,
+            type: mat.type,
+            filename: `${sanitizeFilename(mat.name)}.${getSafeExtension(mat.name, mat.type)}`,
+          });
+          return;
+        }
+        const ext = getSafeExtension(mat.name, mat.type);
+        downloadDataUrl(rawUrl, `${sanitizeFilename(mat.name)}.${ext}`);
         setInfo(`Dokumen "${mat.name}" berhasil diunduh.`);
         return;
       }
 
-      // 2. Direct Web HTTP / HTTPS URL
-      if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
-        // If it's a Supabase object URL without signed token, try getting fresh signed URL first
-        if (!rawUrl.includes('token=')) {
-          // Open or let backend sign it
-        }
-        window.open(rawUrl, '_blank', 'noopener,noreferrer');
-        return;
-      }
-
-      // 3. Request signed download URL from backend API
-      if (mat.id && !mat.id.startsWith('local-') && !mat.id.startsWith('mat-')) {
+      // 2. Database ID download URL request
+      if (mat.id && !mat.id.startsWith('local-') && !mat.id.startsWith('mat-') && !mat.id.startsWith('seed-')) {
         const res = await apiFetch<{ download_url?: string; file_url?: string }>(
           `/knowledge/materials/${mat.id}/download`
         );
         if (res.data?.download_url) {
-          window.open(res.data.download_url, '_blank', 'noopener,noreferrer');
+          targetUrl = res.data.download_url;
+        }
+      }
+
+      // 3. Fallback to client-side Supabase signed URL or direct HTTP
+      if (!targetUrl && rawUrl && rawUrl !== '#' && !rawUrl.startsWith('#')) {
+        if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
+          targetUrl = rawUrl;
+        } else {
+          try {
+            const supabase = createClient();
+            const cleanPath = rawUrl.replace(/^documents\//, '');
+            const { data: signed } = await supabase.storage.from('documents').createSignedUrl(cleanPath, 3600);
+            if (signed?.signedUrl) targetUrl = signed.signedUrl;
+          } catch {
+            // fallback
+          }
+        }
+      }
+
+      // 4. Handle resolved target URL
+      if (targetUrl) {
+        const ext = getSafeExtension(mat.name, mat.type);
+        const filename = `${sanitizeFilename(mat.name)}.${ext}`;
+
+        // If it's an Image: Open in interactive Preview Modal with zoom & direct download
+        if (isImg) {
+          setPreviewImage({
+            url: targetUrl,
+            title: mat.name,
+            category: mat.category,
+            type: mat.type,
+            filename,
+          });
+          return;
+        }
+
+        // If it's a PDF: Open in new browser tab for rich PDF viewing / printing
+        if (mat.type.toUpperCase() === 'PDF' || /\.pdf(\?.*)?$/i.test(targetUrl)) {
+          window.open(targetUrl, '_blank', 'noopener,noreferrer');
+          return;
+        }
+
+        // For other documents (DOCX, XLSX, PPTX, TXT, CSV, etc.): trigger direct file download
+        try {
+          const res = await fetch(targetUrl);
+          if (res.ok) {
+            const blob = await res.blob();
+            downloadBlob(blob, filename);
+            setInfo(`Dokumen "${filename}" berhasil diunduh.`);
+            return;
+          }
+        } catch {
+          // If cross-origin prevents blob fetch, trigger direct <a> download or window.open
+          const a = document.createElement('a');
+          a.href = targetUrl;
+          a.download = filename;
+          a.target = '_blank';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setInfo(`Dokumen "${mat.name}" sedang dibuka/diunduh.`);
           return;
         }
       }
 
-      // 4. Client-side Supabase Storage signed URL
-      if (rawUrl && rawUrl !== '#' && !rawUrl.startsWith('#')) {
-        try {
-          const supabase = createClient();
-          const cleanPath = rawUrl.replace(/^documents\//, '');
-          const { data: signed } = await supabase.storage.from('documents').createSignedUrl(cleanPath, 3600);
-          if (signed?.signedUrl) {
-            window.open(signed.signedUrl, '_blank', 'noopener,noreferrer');
-            return;
-          }
-        } catch {
-          // ignore and proceed to fallback
-        }
-      }
-
-      // 5. Fallback for reference or template documents
+      // 5. Fallback for demo or reference items
       generateSampleDocument(mat);
       setInfo(`Dokumen "${mat.name}" berhasil disiapkan dan diunduh.`);
     } catch {
@@ -487,6 +564,73 @@ export default function KnowledgePage() {
     } finally {
       setDownloadingId(null);
     }
+  }
+
+  // Handle Form SOP Submission
+  async function handleSubmitSop(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    setInfo('');
+
+    const finalCategory = sopForm.category === 'Lainnya' && sopForm.customCategory.trim()
+      ? sopForm.customCategory.trim()
+      : sopForm.category;
+
+    if (!sopForm.title.trim()) {
+      setError('Judul modul SOP wajib diisi.');
+      return;
+    }
+    if (!sopForm.body.trim()) {
+      setError('Isi prosedur modul SOP wajib diisi.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    const payload = {
+      title: sopForm.title.trim(),
+      category: finalCategory,
+      service_id: sopForm.service_id || null,
+      body: sopForm.body.trim(),
+      is_published: sopForm.is_published,
+    };
+
+    const res = await apiFetch<KnowledgeArticle>('/knowledge', {
+      method: 'POST',
+      body: payload,
+    });
+
+    setIsSubmitting(false);
+
+    if (res.error) {
+      const fallbackItem: KnowledgeArticle = {
+        id: 'local-' + Date.now(),
+        category: finalCategory,
+        title: payload.title,
+        body: payload.body,
+        service_id: payload.service_id,
+        services: services.find((s) => s.id === payload.service_id),
+        created_at: new Date().toISOString(),
+      };
+      setArticles((prev) => [fallbackItem, ...prev]);
+      setInfo('Modul SOP berhasil ditambahkan.');
+    } else if (res.data) {
+      setArticles((prev) => [res.data!, ...prev]);
+      setInfo('Modul SOP berhasil disimpan dan dipublikasikan.');
+    } else {
+      setInfo('Modul SOP berhasil ditambahkan.');
+      loadData();
+    }
+
+    setShowAddModal(false);
+    setTab('articles');
+    setSopForm({
+      title: '',
+      category: 'SOP Pendampingan',
+      customCategory: '',
+      service_id: '',
+      body: '',
+      is_published: true,
+    });
   }
 
   // Handle Form Document Submission
@@ -509,7 +653,7 @@ export default function KnowledgePage() {
     try {
       let savedDoc: MarketingMaterial | null = null;
 
-      // 1. If user selected a local file, try uploading via backend multipart endpoint
+      // 1. Upload local file via backend multipart endpoint
       if (docFile) {
         const formData = new FormData();
         formData.append('file', docFile);
@@ -527,7 +671,7 @@ export default function KnowledgePage() {
         }
       }
 
-      // 2. If upload wasn't used or failed, fallback to regular POST /knowledge/materials with file data url or URL
+      // 2. Fallback to regular POST
       if (!savedDoc) {
         const fileUrlToSave = docFileDataUrl || docForm.file_url.trim() || '#';
         const payload = {
@@ -546,7 +690,6 @@ export default function KnowledgePage() {
         if (res.data) {
           savedDoc = res.data;
         } else {
-          // Optimistic local fallback
           savedDoc = {
             id: 'local-doc-' + Date.now(),
             name: payload.name,
@@ -580,6 +723,273 @@ export default function KnowledgePage() {
       setError(err?.message || 'Gagal menyimpan dokumen.');
     } finally {
       setIsSubmitting(false);
+    }
+  }
+
+  // --- Admin Edit Handlers ---
+  function handleStartEditArticle(art: KnowledgeArticle) {
+    setEditingArticle(art);
+    setEditArticleForm({
+      title: art.title,
+      category: art.category,
+      service_id: art.service_id || '',
+      body: art.body || '',
+    });
+  }
+
+  async function handleSaveEditArticle(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingArticle) return;
+    setError('');
+    setInfo('');
+    setIsSubmitting(true);
+
+    try {
+      const payload = {
+        title: editArticleForm.title.trim(),
+        category: editArticleForm.category,
+        service_id: editArticleForm.service_id || null,
+        body: editArticleForm.body.trim(),
+      };
+
+      if (!payload.title || !payload.body) {
+        setError('Judul dan isi prosedur SOP wajib diisi.');
+        setIsSubmitting(false);
+        return;
+      }
+
+      if (!editingArticle.id.startsWith('seed-') && !editingArticle.id.startsWith('local-')) {
+        const res = await apiFetch(`/knowledge/${editingArticle.id}`, {
+          method: 'PATCH',
+          body: payload,
+        });
+        if (res.error) {
+          throw new Error(res.error.message || 'Gagal memperbarui SOP di server.');
+        }
+      }
+
+      setArticles((prev) =>
+        prev.map((a) =>
+          a.id === editingArticle.id
+            ? {
+                ...a,
+                ...payload,
+                services: services.find((s) => s.id === payload.service_id),
+              }
+            : a
+        )
+      );
+
+      setInfo(`Modul SOP "${payload.title}" berhasil diperbarui.`);
+      setEditingArticle(null);
+    } catch (err: any) {
+      setError(err?.message || 'Gagal menyimpan pembaruan modul SOP.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  function handleStartEditMaterial(mat: MarketingMaterial) {
+    setEditingMaterial(mat);
+    setEditMaterialFile(null);
+    setEditMaterialForm({
+      name: mat.name,
+      category: mat.category,
+      type: mat.type,
+      file_url: mat.file_url || '',
+    });
+  }
+
+  async function handleSaveEditMaterial(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingMaterial) return;
+    setError('');
+    setInfo('');
+    setIsSubmitting(true);
+
+    try {
+      if (!editMaterialForm.name.trim()) {
+        setError('Nama dokumen wajib diisi.');
+        setIsSubmitting(false);
+        return;
+      }
+
+      let updatedMaterial: MarketingMaterial | null = null;
+
+      if (editMaterialFile) {
+        const formData = new FormData();
+        formData.append('file', editMaterialFile);
+        formData.append('name', editMaterialForm.name.trim());
+        formData.append('category', editMaterialForm.category);
+        formData.append('type', editMaterialForm.type);
+
+        const res = await apiFetch<MarketingMaterial>(`/knowledge/materials/${editingMaterial.id}`, {
+          method: 'PATCH',
+          body: formData,
+        });
+
+        if (res.data) updatedMaterial = res.data;
+      } else {
+        const payload = {
+          name: editMaterialForm.name.trim(),
+          category: editMaterialForm.category,
+          type: editMaterialForm.type,
+          file_url: editMaterialForm.file_url.trim() || undefined,
+        };
+
+        const res = await apiFetch<MarketingMaterial>(`/knowledge/materials/${editingMaterial.id}`, {
+          method: 'PATCH',
+          body: payload,
+        });
+
+        if (res.data) updatedMaterial = res.data;
+      }
+
+      setMaterials((prev) =>
+        prev.map((m) =>
+          m.id === editingMaterial.id
+            ? {
+                ...m,
+                name: editMaterialForm.name.trim(),
+                category: editMaterialForm.category,
+                type: editMaterialForm.type,
+                file_url: updatedMaterial?.file_url ?? (editMaterialForm.file_url || m.file_url),
+              }
+            : m
+        )
+      );
+
+      setInfo(`Dokumen "${editMaterialForm.name}" berhasil diperbarui.`);
+      setEditingMaterial(null);
+      setEditMaterialFile(null);
+    } catch (err: any) {
+      setError(err?.message || 'Gagal menyimpan perubahan dokumen.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  function handleStartEditTemplate(tpl: CommTemplate) {
+    setIsCreatingTemplate(false);
+    setEditingTemplate(tpl);
+    setTemplateForm({
+      name: tpl.name,
+      purpose: tpl.purpose,
+      template_text: tpl.template_text,
+    });
+  }
+
+  function handleStartCreateTemplate() {
+    setEditingTemplate(null);
+    setIsCreatingTemplate(true);
+    setTemplateForm({
+      name: '',
+      purpose: 'FIRST_APPROACH',
+      template_text: '',
+    });
+  }
+
+  async function handleSaveTemplate(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    setInfo('');
+
+    if (!templateForm.name.trim() || !templateForm.template_text.trim()) {
+      setError('Nama dan teks template WhatsApp wajib diisi.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      if (isCreatingTemplate) {
+        const res = await apiFetch<CommTemplate>('/knowledge/templates', {
+          method: 'POST',
+          body: {
+            name: templateForm.name.trim(),
+            purpose: templateForm.purpose.trim(),
+            template_text: templateForm.template_text.trim(),
+          },
+        });
+
+        const newTpl: CommTemplate = res.data || {
+          id: 'tpl-' + Date.now(),
+          name: templateForm.name.trim(),
+          purpose: templateForm.purpose.trim(),
+          template_text: templateForm.template_text.trim(),
+        };
+
+        setTemplates((prev) => [newTpl, ...prev]);
+        setInfo(`Template "${newTpl.name}" berhasil ditambahkan.`);
+        setIsCreatingTemplate(false);
+      } else if (editingTemplate) {
+        if (!editingTemplate.id.startsWith('tpl-')) {
+          await apiFetch(`/knowledge/templates/${editingTemplate.id}`, {
+            method: 'PATCH',
+            body: {
+              name: templateForm.name.trim(),
+              purpose: templateForm.purpose.trim(),
+              template_text: templateForm.template_text.trim(),
+            },
+          });
+        }
+
+        setTemplates((prev) =>
+          prev.map((t) =>
+            t.id === editingTemplate.id
+              ? {
+                  ...t,
+                  name: templateForm.name.trim(),
+                  purpose: templateForm.purpose.trim(),
+                  template_text: templateForm.template_text.trim(),
+                }
+              : t
+          )
+        );
+
+        setInfo(`Template "${templateForm.name}" berhasil diperbarui.`);
+        setEditingTemplate(null);
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Gagal menyimpan template WhatsApp.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  // --- Admin Delete Handler ---
+  async function handleConfirmDelete() {
+    if (!itemToDelete) return;
+    setIsDeleting(true);
+    setError('');
+
+    try {
+      const { type, id, name } = itemToDelete;
+
+      if (type === 'article') {
+        if (!id.startsWith('seed-') && !id.startsWith('local-')) {
+          await apiFetch(`/knowledge/${id}`, { method: 'DELETE' });
+        }
+        setArticles((prev) => prev.filter((a) => a.id !== id));
+        setInfo(`Modul SOP "${name}" berhasil dihapus.`);
+      } else if (type === 'material') {
+        if (!id.startsWith('mat-') && !id.startsWith('local-')) {
+          await apiFetch(`/knowledge/materials/${id}`, { method: 'DELETE' });
+        }
+        setMaterials((prev) => prev.filter((m) => m.id !== id));
+        setInfo(`Dokumen "${name}" berhasil dihapus.`);
+      } else if (type === 'template') {
+        if (!id.startsWith('tpl-')) {
+          await apiFetch(`/knowledge/templates/${id}`, { method: 'DELETE' });
+        }
+        setTemplates((prev) => prev.filter((t) => t.id !== id));
+        setInfo(`Template WhatsApp "${name}" berhasil dihapus.`);
+      }
+
+      setItemToDelete(null);
+    } catch (err: any) {
+      setError(err?.message || 'Gagal menghapus item.');
+    } finally {
+      setIsDeleting(false);
     }
   }
 
@@ -632,46 +1042,70 @@ export default function KnowledgePage() {
       const cats = Array.from(new Set(materials.map((m) => m.category)));
       return ['SEMUA', ...cats];
     }
-    return [];
+    return ['SEMUA'];
   }, [tab, articles, materials]);
 
   return (
     <div className="min-h-screen bg-[var(--color-bg)]">
-      {/* Header with Tambah Modul SOP Button */}
+      {/* Top Header */}
       <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-surface)]/95 px-4 py-3 backdrop-blur md:px-8">
         <div className="flex items-center gap-3">
-          <Link href="/" aria-label="Kembali" className="btn-ghost p-2">
+          <Link
+            href="/dashboard"
+            className="btn-ghost p-1.5 text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+            title="Kembali ke Dashboard"
+          >
             <ArrowLeft className="h-5 w-5" />
           </Link>
           <div>
-            <h1 className="text-lg font-semibold md:text-xl">Pusat Pengetahuan (Knowledge Center)</h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-base font-bold text-[var(--color-ink)] md:text-lg">
+                Knowledge & SOP Center
+              </h1>
+              {isAdmin && (
+                <span className="rounded-full bg-[var(--color-primary-soft)] px-2 py-0.5 text-[10px] font-bold text-[var(--color-primary)]">
+                  Mode Admin
+                </span>
+              )}
+            </div>
             <p className="text-xs text-[var(--color-muted)]">
-              SOP pendampingan, product knowledge, materi berkas, dan template WhatsApp
+              Pusat panduan SOP resmi, berkas materi layanan, dan template komunikasi.
             </p>
           </div>
         </div>
 
         {/* Action Button: Tambah Modul SOP / Dokumen Baru */}
         <div className="flex items-center gap-2">
-          <button
-            onClick={() => {
-              setShowAddModal(true);
-              setAddType('sop');
-            }}
-            className="btn-primary flex items-center gap-2 text-xs md:text-sm shadow-sm"
-            title="Tambah Modul SOP atau Dokumen Baru"
-          >
-            <Plus className="h-4 w-4" />
-            <span className="hidden sm:inline">Tambah Modul SOP</span>
-            <span className="sm:hidden">Tambah SOP</span>
-          </button>
+          {tab === 'templates' && isAdmin ? (
+            <button
+              onClick={handleStartCreateTemplate}
+              className="btn-primary flex items-center gap-1.5 text-xs md:text-sm shadow-sm"
+              title="Tambah Template WhatsApp Baru"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Tambah Template</span>
+            </button>
+          ) : (
+            <button
+              onClick={() => {
+                setShowAddModal(true);
+                setAddType(tab === 'materials' ? 'document' : 'sop');
+              }}
+              className="btn-primary flex items-center gap-2 text-xs md:text-sm shadow-sm"
+              title="Tambah Modul SOP atau Dokumen Baru"
+            >
+              <Plus className="h-4 w-4" />
+              <span className="hidden sm:inline">Tambah Modul SOP</span>
+              <span className="sm:hidden">Tambah SOP</span>
+            </button>
+          )}
         </div>
       </header>
 
       <main className="mx-auto max-w-5xl px-4 py-6 pb-24 md:px-8">
         {/* Toast / Notification Banners */}
         {error && (
-          <div role="alert" className="mb-4 flex items-center justify-between rounded-xl bg-[var(--color-danger-soft)] px-4 py-3 text-sm text-[var(--color-danger)]">
+          <div role="alert" className="mb-4 flex items-center justify-between rounded-xl bg-[var(--color-danger-soft)] px-4 py-3 text-sm text-[var(--color-danger)] shadow-sm">
             <span>{error}</span>
             <button onClick={() => setError('')} className="p-1 hover:opacity-75">
               <X className="h-4 w-4" />
@@ -679,7 +1113,7 @@ export default function KnowledgePage() {
           </div>
         )}
         {info && (
-          <div role="alert" className="mb-4 flex items-center justify-between rounded-xl bg-[var(--color-success-soft)] px-4 py-3 text-sm text-[var(--color-success)]">
+          <div role="alert" className="mb-4 flex items-center justify-between rounded-xl bg-[var(--color-success-soft)] px-4 py-3 text-sm text-[var(--color-success)] shadow-sm">
             <div className="flex items-center gap-2">
               <CheckCircle2 className="h-4 w-4 shrink-0" />
               <span>{info}</span>
@@ -757,7 +1191,7 @@ export default function KnowledgePage() {
                 tab === 'articles'
                   ? 'Cari SOP, petunjuk alur, regulasi, atau kata kunci…'
                   : tab === 'materials'
-                  ? 'Cari nama dokumen, panduan, atau tipe berkas…'
+                  ? 'Cari nama dokumen, format gambar, panduan, atau tipe berkas…'
                   : 'Cari template pesan atau konteks follow-up…'
               }
               value={search}
@@ -831,15 +1265,45 @@ export default function KnowledgePage() {
                     className="card flex flex-col justify-between p-4 transition-all hover:border-[var(--color-primary)] hover:shadow-md"
                   >
                     <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-block rounded-md bg-[var(--color-primary-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--color-primary-strong)]">
-                          {art.category}
-                        </span>
-                        {art.services?.name && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--color-accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--color-accent)]">
-                            <Layers className="h-3 w-3" />
-                            {art.services.name}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-block rounded-md bg-[var(--color-primary-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--color-primary-strong)]">
+                            {art.category}
                           </span>
+                          {art.services?.name && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-[var(--color-accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--color-accent)]">
+                              <Layers className="h-3 w-3" />
+                              {art.services.name}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Admin Action Buttons (Edit & Delete) */}
+                        {isAdmin && (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditArticle(art)}
+                              className="rounded p-1 text-[var(--color-muted)] hover:bg-[var(--color-primary-soft)] hover:text-[var(--color-primary)]"
+                              title="Ubah Modul SOP"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setItemToDelete({
+                                  type: 'article',
+                                  id: art.id,
+                                  name: art.title,
+                                })
+                              }
+                              className="rounded p-1 text-[var(--color-muted)] hover:bg-[var(--color-danger-soft)] hover:text-[var(--color-danger)]"
+                              title="Hapus Modul SOP"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         )}
                       </div>
 
@@ -881,13 +1345,13 @@ export default function KnowledgePage() {
         )}
 
         {/* ======================================================== */}
-        {/* Tab 2: Marketing & SOP Documents */}
+        {/* Tab 2: Marketing & SOP Documents (Files / Images / Docs) */}
         {/* ======================================================== */}
         {tab === 'materials' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-[var(--color-muted)]">
-                Daftar berkas SOP, buku panduan resmi, formulir verifikasi, dan materi pendampingan UMKM.
+                Daftar berkas SOP, gambar prosedur, buku panduan, formulir verifikasi, dan materi pendampingan.
               </p>
               <button
                 onClick={() => {
@@ -909,7 +1373,7 @@ export default function KnowledgePage() {
                 <FileDown className="mx-auto h-12 w-12 text-[var(--color-muted)] opacity-50" />
                 <p className="mt-3 font-semibold">Tidak ada berkas dokumen yang cocok</p>
                 <p className="mt-1 text-sm text-[var(--color-muted)]">
-                  Tambahkan berkas SOP, formulir kerja, atau materi panduan baru.
+                  Tambahkan berkas SOP, formulir kerja, gambar materi, atau panduan baru.
                 </p>
                 <button
                   onClick={() => {
@@ -923,45 +1387,93 @@ export default function KnowledgePage() {
               </div>
             ) : (
               <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3">
-                {filteredMaterials.map((mat) => (
-                  <div
-                    key={mat.id}
-                    className="card flex flex-col justify-between p-4 transition-all hover:border-[var(--color-primary)] hover:shadow-sm"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)]">
-                          {mat.category}
-                        </span>
-                        <span className="rounded bg-[var(--color-border)]/60 px-1.5 py-0.5 text-[10px] font-bold text-[var(--color-ink)]">
-                          {mat.type}
-                        </span>
+                {filteredMaterials.map((mat) => {
+                  const isImg = isImageMaterial(mat);
+                  return (
+                    <div
+                      key={mat.id}
+                      className="card flex flex-col justify-between p-4 transition-all hover:border-[var(--color-primary)] hover:shadow-sm"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-muted)]">
+                            {mat.category}
+                          </span>
+                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            isImg
+                              ? 'bg-blue-100 text-blue-800'
+                              : mat.type.toUpperCase() === 'PDF'
+                              ? 'bg-red-100 text-red-800'
+                              : mat.type.toUpperCase() === 'DOCX'
+                              ? 'bg-indigo-100 text-indigo-800'
+                              : mat.type.toUpperCase() === 'XLSX'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-[var(--color-border)]/60 text-[var(--color-ink)]'
+                          }`}>
+                            {mat.type}
+                          </span>
+                        </div>
+                        <h2 className="mt-2 text-sm font-semibold text-[var(--color-ink)] leading-snug">
+                          {mat.name}
+                        </h2>
                       </div>
-                      <h2 className="mt-2 text-sm font-semibold text-[var(--color-ink)] leading-snug">
-                        {mat.name}
-                      </h2>
-                    </div>
 
-                    <div className="mt-4 pt-2">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenDocument(mat)}
-                        disabled={downloadingId === mat.id}
-                        className="btn-outline flex w-full items-center justify-center gap-1.5 text-xs hover:border-[var(--color-primary)] hover:text-[var(--color-primary)] disabled:opacity-60"
-                        title="Unduh atau buka dokumen langsung"
-                      >
-                        {downloadingId === mat.id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--color-primary)]" />
-                        ) : (
-                          <FileDown className="h-3.5 w-3.5" />
+                      <div className="mt-4 flex items-center gap-2 pt-2 border-t border-[var(--color-border)]/60">
+                        {/* Open / Download Button */}
+                        <button
+                          type="button"
+                          onClick={() => handleOpenDocument(mat)}
+                          disabled={downloadingId === mat.id}
+                          className="btn-outline flex flex-1 items-center justify-center gap-1.5 text-xs hover:border-[var(--color-primary)] hover:text-[var(--color-primary)] disabled:opacity-60"
+                          title={isImg ? 'Buka pratinjau gambar' : 'Unduh atau buka dokumen langsung'}
+                        >
+                          {downloadingId === mat.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--color-primary)]" />
+                          ) : isImg ? (
+                            <Eye className="h-3.5 w-3.5 text-blue-600" />
+                          ) : (
+                            <FileDown className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {downloadingId === mat.id
+                              ? 'Memproses…'
+                              : isImg
+                              ? 'Buka Gambar'
+                              : 'Unduh / Buka'}
+                          </span>
+                        </button>
+
+                        {/* Admin Action Buttons (Edit & Delete) */}
+                        {isAdmin && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditMaterial(mat)}
+                              className="rounded border border-[var(--color-border)] p-1.5 text-[var(--color-muted)] hover:bg-[var(--color-primary-soft)] hover:text-[var(--color-primary)]"
+                              title="Ubah Dokumen"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setItemToDelete({
+                                  type: 'material',
+                                  id: mat.id,
+                                  name: mat.name,
+                                })
+                              }
+                              className="rounded border border-[var(--color-border)] p-1.5 text-[var(--color-muted)] hover:bg-[var(--color-danger-soft)] hover:text-[var(--color-danger)]"
+                              title="Hapus Dokumen"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         )}
-                        <span>
-                          {downloadingId === mat.id ? 'Membuka Dokumen…' : 'Unduh / Buka Dokumen'}
-                        </span>
-                      </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -972,9 +1484,19 @@ export default function KnowledgePage() {
         {/* ======================================================== */}
         {tab === 'templates' && (
           <div className="space-y-4">
-            <p className="text-xs text-[var(--color-muted)]">
-              Gunakan template komunikasi di bawah ini untuk mempermudah pendekatan, follow-up, dan penagihan berkas ke UMKM.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-[var(--color-muted)]">
+                Template komunikasi standar untuk follow-up UMKM, permohonan berkas, dan info layanan.
+              </p>
+              {isAdmin && (
+                <button
+                  onClick={handleStartCreateTemplate}
+                  className="btn-outline flex items-center gap-1.5 text-xs"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Tambah Template
+                </button>
+              )}
+            </div>
 
             {filteredTemplates.length === 0 ? (
               <div className="card py-12 text-center text-sm text-[var(--color-muted)]">
@@ -989,7 +1511,35 @@ export default function KnowledgePage() {
                         <h2 className="text-sm font-semibold text-[var(--color-ink)]">{tpl.name}</h2>
                         <span className="text-[10px] text-[var(--color-muted)]">{tpl.purpose}</span>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {/* Admin Action Buttons */}
+                        {isAdmin && (
+                          <div className="flex items-center gap-1 mr-1">
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditTemplate(tpl)}
+                              className="rounded border border-[var(--color-border)] p-1.5 text-[var(--color-muted)] hover:bg-[var(--color-primary-soft)] hover:text-[var(--color-primary)]"
+                              title="Ubah Template"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setItemToDelete({
+                                  type: 'template',
+                                  id: tpl.id,
+                                  name: tpl.name,
+                                })
+                              }
+                              className="rounded border border-[var(--color-border)] p-1.5 text-[var(--color-muted)] hover:bg-[var(--color-danger-soft)] hover:text-[var(--color-danger)]"
+                              title="Hapus Template"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+
                         <button
                           onClick={() => copyToClipboard(tpl.template_text, tpl.id)}
                           className="btn-outline flex items-center gap-1.5 text-xs"
@@ -1001,6 +1551,7 @@ export default function KnowledgePage() {
                           )}
                           <span>{copiedId === tpl.id ? 'Tersalin!' : 'Salin Pesan'}</span>
                         </button>
+
                         <a
                           href={`https://wa.me/?text=${encodeURIComponent(tpl.template_text)}`}
                           target="_blank"
@@ -1028,7 +1579,6 @@ export default function KnowledgePage() {
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
           <div className="card w-full max-w-2xl max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-2xl">
-            {/* Modal Header */}
             <div className="flex items-start justify-between border-b border-[var(--color-border)] pb-3">
               <div>
                 <h2 className="text-base font-bold text-[var(--color-ink)] md:text-lg">
@@ -1037,7 +1587,7 @@ export default function KnowledgePage() {
                 <p className="text-xs text-[var(--color-muted)]">
                   {addType === 'sop'
                     ? 'Buat panduan langkah kerja standar dan prosedur layanan untuk tim pendamping.'
-                    : 'Unggah atau daftarkan dokumen berkas panduan PDF, formulir, atau materi SOP.'}
+                    : 'Unggah berkas dokumen (PDF, Word, Excel, Gambar) atau sematkan tautan cloud.'}
                 </p>
               </div>
               <button
@@ -1073,7 +1623,7 @@ export default function KnowledgePage() {
                 }`}
               >
                 <FileDown className="h-4 w-4" />
-                <span>Dokumen / Berkas Berformat File</span>
+                <span>Dokumen / Berkas File</span>
               </button>
             </div>
 
@@ -1237,8 +1787,10 @@ export default function KnowledgePage() {
                       <option value="DOCX">Word (.docx)</option>
                       <option value="XLSX">Excel / Spreadsheet (.xlsx)</option>
                       <option value="PPTX">PowerPoint / Slide (.pptx)</option>
-                      <option value="PNG">Gambar (.png/.jpg)</option>
-                      <option value="Link">Tautan / Google Drive</option>
+                      <option value="PNG">Gambar PNG (.png)</option>
+                      <option value="JPG">Gambar JPG (.jpg/.jpeg)</option>
+                      <option value="TXT">Plain Text (.txt)</option>
+                      <option value="Link">Tautan Cloud / Drive</option>
                     </select>
                   </div>
                 </div>
@@ -1268,7 +1820,6 @@ export default function KnowledgePage() {
                           const ext = file.name.split('.').pop()?.toUpperCase() || 'FILE';
                           setDocFile(file);
 
-                          // Read as Data URL backup
                           const reader = new FileReader();
                           reader.onload = () => {
                             if (typeof reader.result === 'string') {
@@ -1280,7 +1831,9 @@ export default function KnowledgePage() {
                           setDocForm((prev) => ({
                             ...prev,
                             name: prev.name || file.name,
-                            type: ['PDF', 'DOCX', 'XLSX', 'PPTX', 'PNG', 'JPG'].includes(ext) ? ext : prev.type,
+                            type: ['PDF', 'DOCX', 'XLSX', 'PPTX', 'PNG', 'JPG', 'JPEG', 'TXT', 'CSV'].includes(ext)
+                              ? (ext === 'JPEG' ? 'JPG' : ext)
+                              : prev.type,
                           }));
                         }
                       }}
@@ -1310,7 +1863,7 @@ export default function KnowledgePage() {
                     <div className="relative">
                       <input
                         type="url"
-                        placeholder="Atau masukkan tautan dokumen cloud (Google Drive / Dropbox / CDN URL)..."
+                        placeholder="Atau tautan dokumen cloud (Google Drive / Dropbox / CDN URL)..."
                         className="insight text-xs"
                         value={docForm.file_url}
                         onChange={(e) => setDocForm({ ...docForm, file_url: e.target.value })}
@@ -1318,7 +1871,7 @@ export default function KnowledgePage() {
                     </div>
                   </div>
                   <p className="mt-1 text-[11px] text-[var(--color-muted)]">
-                    Pilih file dokumen dari komputer/HP Anda atau tempelkan tautan cloud agar dapat diunduh/dibuka kapan saja.
+                    Mendukung semua format gambar (PNG, JPG, WEBP) dan dokumen (PDF, Word, Excel, Slide, Teks).
                   </p>
                 </div>
 
@@ -1341,6 +1894,479 @@ export default function KnowledgePage() {
                 </div>
               </form>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: Edit Modul SOP (Admin Only) */}
+      {/* ======================================================== */}
+      {editingArticle && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div className="card w-full max-w-2xl max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-2xl">
+            <div className="flex items-start justify-between border-b border-[var(--color-border)] pb-3">
+              <div>
+                <h2 className="text-base font-bold text-[var(--color-ink)] md:text-lg">
+                  Ubah Modul SOP
+                </h2>
+                <p className="text-xs text-[var(--color-muted)]">
+                  Perbarui judul, kategori, layanan terkait, atau prosedur kerja modul ini.
+                </p>
+              </div>
+              <button
+                onClick={() => setEditingArticle(null)}
+                className="btn-ghost p-1.5 text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditArticle} className="mt-4 space-y-4">
+              <div>
+                <label className="label">Judul Modul SOP *</label>
+                <input
+                  required
+                  type="text"
+                  className="insight"
+                  value={editArticleForm.title}
+                  onChange={(e) => setEditArticleForm({ ...editArticleForm, title: e.target.value })}
+                />
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="label">Kategori SOP *</label>
+                  <select
+                    className="insight"
+                    value={editArticleForm.category}
+                    onChange={(e) => setEditArticleForm({ ...editArticleForm, category: e.target.value })}
+                  >
+                    {SOP_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="label">Layanan Terkait</label>
+                  <select
+                    className="insight"
+                    value={editArticleForm.service_id}
+                    onChange={(e) => setEditArticleForm({ ...editArticleForm, service_id: e.target.value })}
+                  >
+                    <option value="">— Umum / Berlaku Semua Layanan —</option>
+                    {services.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="label">Isi Prosedur & Langkah SOP *</label>
+                <textarea
+                  required
+                  rows={8}
+                  className="insight font-sans leading-relaxed text-xs"
+                  value={editArticleForm.body}
+                  onChange={(e) => setEditArticleForm({ ...editArticleForm, body: e.target.value })}
+                />
+              </div>
+
+              <div className="mt-6 flex items-center justify-end gap-2 border-t border-[var(--color-border)] pt-4">
+                <button
+                  type="button"
+                  onClick={() => setEditingArticle(null)}
+                  className="btn-outline text-xs"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="btn-primary flex items-center gap-1.5 text-xs disabled:opacity-50"
+                >
+                  {isSubmitting ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Check className="h-4 w-4" />
+                  )}
+                  <span>{isSubmitting ? 'Menyimpan…' : 'Simpan Perubahan'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: Edit Dokumen / Berkas SOP (Admin Only) */}
+      {/* ======================================================== */}
+      {editingMaterial && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div className="card w-full max-w-xl max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-2xl">
+            <div className="flex items-start justify-between border-b border-[var(--color-border)] pb-3">
+              <div>
+                <h2 className="text-base font-bold text-[var(--color-ink)] md:text-lg">
+                  Ubah Dokumen / Berkas SOP
+                </h2>
+                <p className="text-xs text-[var(--color-muted)]">
+                  Perbarui informasi dokumen atau ganti file berkas.
+                </p>
+              </div>
+              <button
+                onClick={() => setEditingMaterial(null)}
+                className="btn-ghost p-1.5 text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditMaterial} className="mt-4 space-y-4">
+              <div>
+                <label className="label">Nama Dokumen / Berkas *</label>
+                <input
+                  required
+                  type="text"
+                  className="insight"
+                  value={editMaterialForm.name}
+                  onChange={(e) => setEditMaterialForm({ ...editMaterialForm, name: e.target.value })}
+                />
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="label">Kategori Dokumen *</label>
+                  <select
+                    className="insight"
+                    value={editMaterialForm.category}
+                    onChange={(e) => setEditMaterialForm({ ...editMaterialForm, category: e.target.value })}
+                  >
+                    {DOCUMENT_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="label">Format Berkas *</label>
+                  <select
+                    className="insight"
+                    value={editMaterialForm.type}
+                    onChange={(e) => setEditMaterialForm({ ...editMaterialForm, type: e.target.value })}
+                  >
+                    <option value="PDF">PDF (.pdf)</option>
+                    <option value="DOCX">Word (.docx)</option>
+                    <option value="XLSX">Excel / Spreadsheet (.xlsx)</option>
+                    <option value="PPTX">PowerPoint / Slide (.pptx)</option>
+                    <option value="PNG">Gambar PNG (.png)</option>
+                    <option value="JPG">Gambar JPG (.jpg/.jpeg)</option>
+                    <option value="TXT">Plain Text (.txt)</option>
+                    <option value="Link">Tautan Cloud / Drive</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="label">Ganti Berkas (Opsional)</label>
+                <input
+                  type="file"
+                  className="insight cursor-pointer text-xs"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      setEditMaterialFile(file);
+                      const ext = file.name.split('.').pop()?.toUpperCase() || '';
+                      if (['PDF', 'DOCX', 'XLSX', 'PPTX', 'PNG', 'JPG', 'JPEG', 'TXT', 'CSV'].includes(ext)) {
+                        setEditMaterialForm((prev) => ({
+                          ...prev,
+                          type: ext === 'JPEG' ? 'JPG' : ext,
+                        }));
+                      }
+                    }
+                  }}
+                />
+                {editMaterialFile && (
+                  <p className="mt-1 text-xs text-[var(--color-primary)] font-medium">
+                    Berkas baru dipilih: {editMaterialFile.name} ({(editMaterialFile.size / 1024).toFixed(1)} KB)
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="label">Atau Ubah Tautan Berkas Cloud</label>
+                <input
+                  type="url"
+                  placeholder="https://..."
+                  className="insight text-xs"
+                  value={editMaterialForm.file_url}
+                  onChange={(e) => setEditMaterialForm({ ...editMaterialForm, file_url: e.target.value })}
+                />
+              </div>
+
+              <div className="mt-6 flex items-center justify-end gap-2 border-t border-[var(--color-border)] pt-4">
+                <button
+                  type="button"
+                  onClick={() => setEditingMaterial(null)}
+                  className="btn-outline text-xs"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="btn-primary flex items-center gap-1.5 text-xs disabled:opacity-50"
+                >
+                  {isSubmitting ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Check className="h-4 w-4" />
+                  )}
+                  <span>{isSubmitting ? 'Menyimpan…' : 'Simpan Dokumen'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: Tambah / Edit Template WhatsApp */}
+      {/* ======================================================== */}
+      {(isCreatingTemplate || editingTemplate) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div className="card w-full max-w-xl max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-2xl">
+            <div className="flex items-start justify-between border-b border-[var(--color-border)] pb-3">
+              <div>
+                <h2 className="text-base font-bold text-[var(--color-ink)] md:text-lg">
+                  {isCreatingTemplate ? 'Tambah Template WhatsApp Baru' : 'Ubah Template WhatsApp'}
+                </h2>
+                <p className="text-xs text-[var(--color-muted)]">
+                  Konfigurasikan pesan standar untuk memudahkan follow-up dan komunikasi pendampingan.
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  setIsCreatingTemplate(false);
+                  setEditingTemplate(null);
+                }}
+                className="btn-ghost p-1.5 text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveTemplate} className="mt-4 space-y-4">
+              <div>
+                <label className="label">Nama Template *</label>
+                <input
+                  required
+                  type="text"
+                  placeholder="Contoh: Konfirmasi Kelengkapan Berkas NIB"
+                  className="insight"
+                  value={templateForm.name}
+                  onChange={(e) => setTemplateForm({ ...templateForm, name: e.target.value })}
+                />
+              </div>
+
+              <div>
+                <label className="label">Tujuan / Kode Purpose *</label>
+                <input
+                  required
+                  type="text"
+                  placeholder="Contoh: FIRST_APPROACH / DOCUMENT_REQUEST / SERVICE_UPDATE"
+                  className="insight"
+                  value={templateForm.purpose}
+                  onChange={(e) => setTemplateForm({ ...templateForm, purpose: e.target.value })}
+                />
+              </div>
+
+              <div>
+                <label className="label">Teks Pesan WhatsApp *</label>
+                <textarea
+                  required
+                  rows={6}
+                  placeholder="Gunakan variabel [Nama Pemilik], [Nama Usaha], [Nama Layanan]..."
+                  className="insight font-mono text-xs leading-relaxed"
+                  value={templateForm.template_text}
+                  onChange={(e) => setTemplateForm({ ...templateForm, template_text: e.target.value })}
+                />
+                <p className="mt-1 text-[11px] text-[var(--color-muted)]">
+                  Variabel dalam tanda kurung siku seperti [Nama Pemilik] dapat disesuaikan otomatis saat mengirim pesan.
+                </p>
+              </div>
+
+              <div className="mt-6 flex items-center justify-end gap-2 border-t border-[var(--color-border)] pt-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsCreatingTemplate(false);
+                    setEditingTemplate(null);
+                  }}
+                  className="btn-outline text-xs"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="btn-primary flex items-center gap-1.5 text-xs disabled:opacity-50"
+                >
+                  {isSubmitting ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Check className="h-4 w-4" />
+                  )}
+                  <span>{isSubmitting ? 'Menyimpan…' : 'Simpan Template'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: Konfirmasi Hapus Item (Admin Only) */}
+      {/* ======================================================== */}
+      {itemToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div className="card w-full max-w-md p-5 sm:p-6 shadow-2xl">
+            <div className="flex items-center gap-3 text-[var(--color-danger)]">
+              <div className="rounded-full bg-[var(--color-danger-soft)] p-2.5">
+                <AlertTriangle className="h-6 w-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-[var(--color-ink)]">
+                  Hapus{' '}
+                  {itemToDelete.type === 'article'
+                    ? 'Modul SOP'
+                    : itemToDelete.type === 'material'
+                    ? 'Dokumen SOP'
+                    : 'Template WhatsApp'}
+                  ?
+                </h3>
+                <p className="text-xs text-[var(--color-muted)]">
+                  Tindakan ini tidak dapat dibatalkan.
+                </p>
+              </div>
+            </div>
+
+            <p className="mt-3 text-xs leading-relaxed text-[var(--color-body)]">
+              Apakah Anda yakin ingin menghapus{' '}
+              <strong className="text-[var(--color-ink)]">&ldquo;{itemToDelete.name}&rdquo;</strong> dari sistem?
+            </p>
+
+            <div className="mt-6 flex items-center justify-end gap-2 border-t border-[var(--color-border)] pt-4">
+              <button
+                type="button"
+                onClick={() => setItemToDelete(null)}
+                disabled={isDeleting}
+                className="btn-outline text-xs"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                disabled={isDeleting}
+                className="btn-danger flex items-center gap-1.5 text-xs disabled:opacity-50"
+              >
+                {isDeleting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Trash2 className="h-4 w-4" />
+                )}
+                <span>{isDeleting ? 'Menghapus…' : 'Ya, Hapus'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: Image Lightbox / Viewer (Dukungan Gambar Penuh) */}
+      {/* ======================================================== */}
+      {previewImage && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-6 backdrop-blur-md">
+          <div className="relative flex max-h-[92vh] w-full max-w-4xl flex-col rounded-2xl bg-[var(--color-surface)] shadow-2xl overflow-hidden border border-[var(--color-border)]">
+            {/* Top Bar */}
+            <div className="flex items-center justify-between border-b border-[var(--color-border)] px-4 py-3 bg-[var(--color-surface)]">
+              <div className="flex items-center gap-2 truncate pr-2">
+                <div className="rounded-lg bg-blue-100 p-1.5 text-blue-700">
+                  <ImageIcon className="h-4 w-4" />
+                </div>
+                <div className="truncate">
+                  <h3 className="truncate text-xs font-bold text-[var(--color-ink)] sm:text-sm">
+                    {previewImage.title}
+                  </h3>
+                  <p className="text-[10px] text-[var(--color-muted)]">
+                    {previewImage.category} • Format {previewImage.type || 'Gambar'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <a
+                  href={previewImage.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn-ghost flex items-center gap-1 p-1.5 text-xs text-[var(--color-muted)] hover:text-[var(--color-ink)] rounded"
+                  title="Buka gambar di tab baru"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  <span className="hidden sm:inline">Tab Baru</span>
+                </a>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fname = previewImage.filename || `${sanitizeFilename(previewImage.title)}.png`;
+                    if (previewImage.url.startsWith('data:')) {
+                      downloadDataUrl(previewImage.url, fname);
+                    } else {
+                      const a = document.createElement('a');
+                      a.href = previewImage.url;
+                      a.download = fname;
+                      a.target = '_blank';
+                      document.body.appendChild(a);
+                      a.click();
+                      document.body.removeChild(a);
+                    }
+                    setInfo(`Gambar "${previewImage.title}" berhasil diunduh.`);
+                  }}
+                  className="btn-primary flex items-center gap-1.5 px-3 py-1.5 text-xs shadow-sm"
+                  title="Unduh file gambar asli"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Unduh Gambar</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPreviewImage(null)}
+                  className="btn-ghost ml-1 p-1.5 text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+                  title="Tutup pratinjau"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Image Preview Container */}
+            <div className="flex flex-1 items-center justify-center overflow-auto p-4 bg-black/5 dark:bg-black/40 min-h-[300px]">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={previewImage.url}
+                alt={previewImage.title}
+                className="max-h-[68vh] max-w-full rounded-lg object-contain shadow-lg"
+              />
+            </div>
           </div>
         </div>
       )}
