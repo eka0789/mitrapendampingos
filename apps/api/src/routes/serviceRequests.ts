@@ -70,20 +70,35 @@ srRoutes.post('/', zValidator('json', serviceRequestSchema), requirePermission('
     .in('email', [ctx.email ?? ''])
     .maybeSingle();
 
-  const partnerId = myPartner?.id ?? ctx.partnerId ?? null;
-  if (!partnerId) {
-    return c.json({ error: { code: 'PARTNER_INACTIVE', message: 'Anda belum menjadi mitra aktif. Silakan selesaikan onboarding terlebih dahulu.' } }, 403);
-  }
+  let partnerId = myPartner?.id ?? ctx.partnerId ?? null;
 
   // Get UMKM details for location checking & activity logging
   const { data: umkm } = await admin
     .from('umkms')
-    .select('id, nama_usaha, kota_kabupaten, kecamatan')
+    .select('id, nama_usaha, kota_kabupaten, kecamatan, owner_partner_id')
     .eq('id', umkm_id)
     .single();
 
   if (!umkm) {
     return c.json({ error: { code: 'UMKM_NOT_FOUND', message: 'Data UMKM tidak ditemukan.' } }, 404);
+  }
+
+  // If partnerId is still not resolved but requester has admin/manager privileges, fallback to UMKM owner or any org partner
+  if (!partnerId && (ctx.isPlatformAdmin || ctx.roleCodes.includes('admin') || ctx.roleCodes.includes('organization_admin') || ctx.roleCodes.includes('manager'))) {
+    partnerId = (umkm as any)?.owner_partner_id ?? null;
+    if (!partnerId) {
+      const { data: fallbackPartner } = await admin
+        .from('partners')
+        .select('id')
+        .eq('organization_id', ctx.orgId)
+        .limit(1)
+        .maybeSingle();
+      partnerId = fallbackPartner?.id ?? null;
+    }
+  }
+
+  if (!partnerId) {
+    return c.json({ error: { code: 'PARTNER_INACTIVE', message: 'Anda belum terdaftar sebagai mitra aktif atau belum ada mitra terdaftar di organisasi.' } }, 403);
   }
 
   // Section 13: Check PKS eligibility for partner
@@ -95,9 +110,9 @@ srRoutes.post('/', zValidator('json', serviceRequestSchema), requirePermission('
     { city: umkm.kota_kabupaten, regency: umkm.kecamatan },
   );
 
-  // Check if admin is providing override
+  // Check if admin/manager is submitting with auto-override
   const body = await c.req.json().catch(() => ({}));
-  const isOverride = !!body.override && (ctx.isPlatformAdmin || ctx.roleCodes.includes('admin') || ctx.roleCodes.includes('organization_admin'));
+  const isOverride = !!body.override || ctx.isPlatformAdmin || ctx.roleCodes.includes('admin') || ctx.roleCodes.includes('organization_admin') || ctx.roleCodes.includes('manager');
 
   if (!pksCheck.eligible && !isOverride) {
     return c.json({

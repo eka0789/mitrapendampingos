@@ -9,7 +9,7 @@ export function requirePermission(perm: string) {
     // Role-based implicit permissions (keep simple for Phase 1 MVP).
     const orgRoleGrants: Record<string, string[]> = {
       organization_admin: ['*'],
-      manager: ['reports.view', 'commissions.approve', 'pks.manage', 'partners.approve', 'service_requests.verify', 'umkms.view_all', 'knowledge.manage', 'templates.manage'],
+      manager: ['reports.view', 'commissions.approve', 'pks.manage', 'partners.approve', 'service_requests.verify', 'service_requests.submit', 'umkms.view_all', 'knowledge.manage', 'templates.manage', 'services.manage'],
       admin: ['*'],
       pendamping: ['assignments.work', 'umkms.view_all', 'umkms.update'],
       partner: ['umkms.create', 'umkms.update', 'service_requests.submit'],

@@ -75,8 +75,11 @@ export interface Service {
   name: string;
   description?: string | null;
   price: string | number;
+  process_estimate?: string | null;
   required_documents: any[];
+  sop?: string | null;
   is_active: boolean;
+  service_categories?: { name: string } | null;
 }
 
 export interface ServiceRequest {

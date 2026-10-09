@@ -74,8 +74,10 @@ const ROLE_PERMISSIONS: Record<RoleCode, Permission[] | '*'> = {
     'pks.manage',
     'partners.approve',
     'service_requests.verify',
+    'service_requests.submit',
     'knowledge.manage',
     'templates.manage',
+    'services.manage',
   ],
 
   // admin: ops full

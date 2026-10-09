@@ -28523,7 +28523,7 @@ function requirePermission(perm) {
     if (ctx.isPlatformAdmin) return next();
     const orgRoleGrants = {
       organization_admin: ["*"],
-      manager: ["reports.view", "commissions.approve", "pks.manage", "partners.approve", "service_requests.verify", "umkms.view_all", "knowledge.manage", "templates.manage"],
+      manager: ["reports.view", "commissions.approve", "pks.manage", "partners.approve", "service_requests.verify", "service_requests.submit", "umkms.view_all", "knowledge.manage", "templates.manage", "services.manage"],
       admin: ["*"],
       pendamping: ["assignments.work", "umkms.view_all", "umkms.update"],
       partner: ["umkms.create", "umkms.update", "service_requests.submit"]
@@ -29091,28 +29091,174 @@ var serviceRoutes = new Hono2();
 serviceRoutes.use("*", authMiddleware, requireOrg);
 serviceRoutes.get("/", async (c) => {
   const ctx = c.get("ctx");
-  const { data, error } = await getAdminClient().from("services").select("*, service_categories(name)").eq("organization_id", ctx.orgId).eq("is_active", true).order("name");
+  const includeInactive = c.req.query("include_inactive") === "true";
+  const admin = getAdminClient();
+  let q = admin.from("services").select("*, service_categories(name)").eq("organization_id", ctx.orgId).order("name");
+  if (!includeInactive) {
+    q = q.eq("is_active", true);
+  }
+  const { data, error } = await q;
   if (error) return c.json({ error: { code: "SERVICE_LIST_FAILED", message: "Gagal memuat katalog: " + error.message } }, 500);
   return c.json({ data: data ?? [] });
 });
 serviceRoutes.get("/categories", async (c) => {
   const ctx = c.get("ctx");
-  const { data, error } = await getAdminClient().from("service_categories").select("*").eq("organization_id", ctx.orgId).order("name");
+  const { data, error } = await getAdminClient().from("service_categories").select("*").eq("organization_id", ctx.orgId).eq("is_active", true).order("name");
   if (error) return c.json({ error: { code: "CAT_LIST_FAILED", message: "Gagal memuat kategori: " + error.message } }, 500);
   return c.json({ data: data ?? [] });
+});
+serviceRoutes.post("/categories", requirePermission("services.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const body = await c.req.json().catch(() => ({}));
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (!name) return c.json({ error: { code: "INVALID_INPUT", message: "Nama kategori wajib diisi." } }, 400);
+  const admin = getAdminClient();
+  const { data: existing } = await admin.from("service_categories").select("*").eq("organization_id", ctx.orgId).ilike("name", name).maybeSingle();
+  if (existing) return c.json({ data: existing });
+  const { data, error } = await admin.from("service_categories").insert({
+    organization_id: ctx.orgId,
+    name,
+    is_active: true
+  }).select("*").single();
+  if (error) return c.json({ error: { code: "CAT_CREATE_FAILED", message: "Gagal menambah kategori: " + error.message } }, 500);
+  return c.json({ data }, 201);
+});
+serviceRoutes.post("/seed-defaults", requirePermission("services.manage"), async (c) => {
+  const ctx = c.get("ctx");
+  const admin = getAdminClient();
+  const defaultPacks = [
+    {
+      category: "Legalitas & Perizinan",
+      services: [
+        {
+          name: "Pembuatan NIB & Izin Dasar OSS RBA",
+          description: "Pendampingan penerbitan Nomor Induk Berusaha (NIB) berbasis risiko melalui portal OSS RBA.",
+          price: 15e4,
+          process_estimate: "1-3 Hari Kerja",
+          required_documents: ["KTP Pemilik", "NPWP Pemilik", "Data Usaha / KBLI"],
+          sop: "1. Verifikasi kelengkapan KTP dan NPWP.\n2. Buat akun OSS RBA.\n3. Input profil usaha dan kode KBLI.\n4. Terbitkan dokumen NIB resmi."
+        },
+        {
+          name: "Pendaftaran Hak Kekayaan Intelektual (HAKI/Merek)",
+          description: "Pengecekan penelusuran merek dan pendaftaran merek dagang UMKM ke DJKI Kemenkumham.",
+          price: 5e5,
+          process_estimate: "7-14 Hari Kerja",
+          required_documents: ["Logo / Etiket Merek", "KTP Pemilik", "Surat Keterangan UMKM binaan"],
+          sop: "1. Cek potensi kesamaan merek di pangkalan data DJKI.\n2. Siapkan surat pernyataan kepemilikan merek.\n3. Submit pendaftaran ke DJKI.\n4. Serahkan tanda bukti permohonan ke pelaku usaha."
+        }
+      ]
+    },
+    {
+      category: "Sertifikasi & Mutu",
+      services: [
+        {
+          name: "Pendampingan Sertifikasi Halal Self-Declare",
+          description: "Pendampingan proses sertifikasi halal skema self-declare melalui platform SiHalal BPJPH.",
+          price: 2e5,
+          process_estimate: "5-10 Hari Kerja",
+          required_documents: ["NIB Aktif", "Foto Produk & Kemasan", "Daftar Bahan & Komposisi", "Matriks Halal Produk"],
+          sop: "1. Verifikasi status kehalalan bahan baku.\n2. Verifikasi proses produksi bebas kontaminasi najis.\n3. Input pendaftaran di aplikasi SiHalal.\n4. Monitoring hingga fatwa MUI dan terbit sertifikat BPJPH."
+        },
+        {
+          name: "Pengurusan Izin Edar P-IRT Dinkes",
+          description: "Pendampingan pengurusan Sertifikat Produksi Pangan Industri Rumah Tangga (SPP-IRT).",
+          price: 3e5,
+          process_estimate: "3-7 Hari Kerja",
+          required_documents: ["KTP Pemilik", "NIB", "Foto Tempat Produksi", "Desain Label/Kemasan Produk"],
+          sop: "1. Cek kepatuhan jenis pangan memenuhi kriteria P-IRT.\n2. Daftarkan akun SPP-IRT di OSS.\n3. Input data produk dan rancangan label.\n4. Terbitkan nomor P-IRT."
+        }
+      ]
+    },
+    {
+      category: "Branding & Pemasaran",
+      services: [
+        {
+          name: "Desain Identitas Visual & Label Kemasan",
+          description: "Pembuatan desain logo profesional, label stiker kemasan, dan mockup siap cetak.",
+          price: 35e4,
+          process_estimate: "3-5 Hari Kerja",
+          required_documents: ["Foto Produk Eksisting", "Konsep / Preferensi Warna", "Informasi Detail Kemasan"],
+          sop: "1. Diskusi arahan desain dengan pelaku usaha.\n2. Rancang 2 alternatif konsep desain.\n3. Revisi sesuai masukan pelaku usaha.\n4. Finalisasi file resolusi tinggi (PNG/PDF/vektor)."
+        }
+      ]
+    },
+    {
+      category: "Keuangan & Akuntansi",
+      services: [
+        {
+          name: "Penyusunan Pembukuan & Laporan Keuangan Digital",
+          description: "Pendampingan pencatatan transaksi kas, inventaris, dan laba-rugi menggunakan aplikasi SIAPIK / Excel.",
+          price: 25e4,
+          process_estimate: "3-5 Hari Kerja",
+          required_documents: ["Catatan Penjualan Harian", "Bukti Pengeluaran & Nota Belanja", "Daftar Aset Usaha"],
+          sop: "1. Rekapitulasi nota dan transaksi mutasi kas.\n2. Pisahkan rekening pribadi dan usaha.\n3. Susun laporan laba rugi dan neraca awal.\n4. Training singkat pencatatan mandiri."
+        }
+      ]
+    }
+  ];
+  let createdCount = 0;
+  for (const pack of defaultPacks) {
+    let catId = null;
+    const { data: existingCat } = await admin.from("service_categories").select("id").eq("organization_id", ctx.orgId).ilike("name", pack.category).maybeSingle();
+    if (existingCat) {
+      catId = existingCat.id;
+    } else {
+      const { data: newCat } = await admin.from("service_categories").insert({ organization_id: ctx.orgId, name: pack.category, is_active: true }).select("id").single();
+      catId = newCat?.id ?? null;
+    }
+    for (const s of pack.services) {
+      const { data: existingSvc } = await admin.from("services").select("id").eq("organization_id", ctx.orgId).ilike("name", s.name).maybeSingle();
+      if (!existingSvc) {
+        await admin.from("services").insert({
+          organization_id: ctx.orgId,
+          category_id: catId,
+          name: s.name,
+          description: s.description,
+          price: s.price,
+          process_estimate: s.process_estimate,
+          required_documents: s.required_documents,
+          sop: s.sop,
+          is_active: true
+        });
+        createdCount++;
+      }
+    }
+  }
+  const { data: allServices } = await admin.from("services").select("*, service_categories(name)").eq("organization_id", ctx.orgId).eq("is_active", true).order("name");
+  return c.json({ data: allServices ?? [], createdCount }, 201);
 });
 serviceRoutes.post("/", requirePermission("services.manage"), async (c) => {
   const ctx = c.get("ctx");
   const body = await c.req.json().catch(() => ({}));
-  const { data, error } = await getAdminClient().from("services").insert({
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (!name) {
+    return c.json({ error: { code: "INVALID_INPUT", message: "Nama layanan wajib diisi." } }, 400);
+  }
+  const admin = getAdminClient();
+  let categoryId = body.category_id || null;
+  if (typeof body.new_category_name === "string" && body.new_category_name.trim()) {
+    const trimmedCat = body.new_category_name.trim();
+    const { data: existingCat } = await admin.from("service_categories").select("id").eq("organization_id", ctx.orgId).ilike("name", trimmedCat).maybeSingle();
+    if (existingCat) {
+      categoryId = existingCat.id;
+    } else {
+      const { data: newCat } = await admin.from("service_categories").insert({ organization_id: ctx.orgId, name: trimmedCat, is_active: true }).select("id").single();
+      if (newCat) categoryId = newCat.id;
+    }
+  }
+  const priceNum = typeof body.price === "number" ? body.price : parseFloat(body.price) || 0;
+  const docs = Array.isArray(body.required_documents) ? body.required_documents.filter((d) => typeof d === "string" && d.trim()).map((d) => d.trim()) : [];
+  const { data, error } = await admin.from("services").insert({
     organization_id: ctx.orgId,
-    category_id: body.category_id ?? null,
-    name: body.name,
-    description: body.description,
-    price: body.price ?? 0,
-    required_documents: body.required_documents ?? [],
-    is_active: body.is_active ?? true
-  }).select("*").single();
+    category_id: categoryId,
+    name,
+    description: typeof body.description === "string" ? body.description.trim() || null : null,
+    price: priceNum,
+    process_estimate: typeof body.process_estimate === "string" ? body.process_estimate.trim() || null : null,
+    sop: typeof body.sop === "string" ? body.sop.trim() || null : null,
+    required_documents: docs,
+    is_active: body.is_active !== void 0 ? body.is_active === true || body.is_active === "true" : true
+  }).select("*, service_categories(name)").single();
   if (error) return c.json({ error: { code: "SERVICE_CREATE_FAILED", message: "Gagal menambah layanan: " + error.message } }, 500);
   return c.json({ data }, 201);
 });
@@ -29123,13 +29269,34 @@ serviceRoutes.patch("/:id", requirePermission("services.manage"), async (c) => {
   const admin = getAdminClient();
   const { data: svc } = await admin.from("services").select("id").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
   if (!svc) return c.json({ error: { code: "NOT_FOUND", message: "Layanan tidak ditemukan." } }, 404);
-  const editable = ["category_id", "name", "description", "price", "required_documents", "is_active"];
+  const editable = ["category_id", "name", "description", "price", "process_estimate", "sop", "required_documents", "is_active"];
   const patch = {};
+  if (typeof body.new_category_name === "string" && body.new_category_name.trim()) {
+    const trimmedCat = body.new_category_name.trim();
+    const { data: existingCat } = await admin.from("service_categories").select("id").eq("organization_id", ctx.orgId).ilike("name", trimmedCat).maybeSingle();
+    if (existingCat) {
+      patch["category_id"] = existingCat.id;
+    } else {
+      const { data: newCat } = await admin.from("service_categories").insert({ organization_id: ctx.orgId, name: trimmedCat, is_active: true }).select("id").single();
+      if (newCat) patch["category_id"] = newCat.id;
+    }
+  }
   for (const k of editable) {
-    if (body[k] !== void 0) patch[k] = body[k];
+    if (body[k] !== void 0) {
+      if (k === "price") {
+        patch[k] = typeof body[k] === "number" ? body[k] : parseFloat(body[k]) || 0;
+      } else if (k === "required_documents") {
+        patch[k] = Array.isArray(body[k]) ? body[k].filter((d) => typeof d === "string" && d.trim()).map((d) => d.trim()) : [];
+      } else if (k === "name") {
+        if (typeof body[k] === "string" && body[k].trim()) patch[k] = body[k].trim();
+      } else {
+        patch[k] = body[k];
+      }
+    }
   }
   if (Object.keys(patch).length === 0) return c.json({ data: { id, noop: true } });
-  const { data, error } = await admin.from("services").update(patch).eq("id", id).select("*").single();
+  patch["updated_at"] = (/* @__PURE__ */ new Date()).toISOString();
+  const { data, error } = await admin.from("services").update(patch).eq("id", id).select("*, service_categories(name)").single();
   if (error) return c.json({ error: { code: "SERVICE_UPDATE_FAILED", message: "Gagal memperbarui layanan: " + error.message } }, 500);
   return c.json({ data });
 });
@@ -29137,10 +29304,18 @@ serviceRoutes.delete("/:id", requirePermission("services.manage"), async (c) => 
   const ctx = c.get("ctx");
   const id = c.req.param("id");
   const admin = getAdminClient();
-  const { data: svc } = await admin.from("services").select("id").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
+  const { data: svc } = await admin.from("services").select("id, name").eq("id", id).eq("organization_id", ctx.orgId).maybeSingle();
   if (!svc) return c.json({ error: { code: "NOT_FOUND", message: "Layanan tidak ditemukan." } }, 404);
+  const { count: srCount } = await admin.from("service_request_items").select("id", { count: "exact", head: true }).eq("service_id", id);
+  const { count: pksCount } = await admin.from("pks_services").select("id", { count: "exact", head: true }).eq("service_id", id);
+  if ((srCount ?? 0) === 0 && (pksCount ?? 0) === 0) {
+    const { error: delErr } = await admin.from("services").delete().eq("id", id);
+    if (!delErr) {
+      return c.json({ data: { id, deleted: true, hard: true } });
+    }
+  }
   await admin.from("services").update({ is_active: false }).eq("id", id);
-  return c.json({ data: { id, is_active: false } });
+  return c.json({ data: { id, deleted: true, soft: true, is_active: false } });
 });
 var services_default = serviceRoutes;
 
@@ -29229,13 +29404,20 @@ srRoutes.post("/", zValidator("json", serviceRequestSchema), requirePermission("
   const { umkm_id, service_ids, note } = c.req.parsed;
   const admin = getAdminClient();
   const { data: myPartner } = await admin.from("partners").select("id, full_name").eq("organization_id", ctx.orgId).eq("status", "ACTIVE").in("email", [ctx.email ?? ""]).maybeSingle();
-  const partnerId = myPartner?.id ?? ctx.partnerId ?? null;
-  if (!partnerId) {
-    return c.json({ error: { code: "PARTNER_INACTIVE", message: "Anda belum menjadi mitra aktif. Silakan selesaikan onboarding terlebih dahulu." } }, 403);
-  }
-  const { data: umkm } = await admin.from("umkms").select("id, nama_usaha, kota_kabupaten, kecamatan").eq("id", umkm_id).single();
+  let partnerId = myPartner?.id ?? ctx.partnerId ?? null;
+  const { data: umkm } = await admin.from("umkms").select("id, nama_usaha, kota_kabupaten, kecamatan, owner_partner_id").eq("id", umkm_id).single();
   if (!umkm) {
     return c.json({ error: { code: "UMKM_NOT_FOUND", message: "Data UMKM tidak ditemukan." } }, 404);
+  }
+  if (!partnerId && (ctx.isPlatformAdmin || ctx.roleCodes.includes("admin") || ctx.roleCodes.includes("organization_admin") || ctx.roleCodes.includes("manager"))) {
+    partnerId = umkm?.owner_partner_id ?? null;
+    if (!partnerId) {
+      const { data: fallbackPartner } = await admin.from("partners").select("id").eq("organization_id", ctx.orgId).limit(1).maybeSingle();
+      partnerId = fallbackPartner?.id ?? null;
+    }
+  }
+  if (!partnerId) {
+    return c.json({ error: { code: "PARTNER_INACTIVE", message: "Anda belum terdaftar sebagai mitra aktif atau belum ada mitra terdaftar di organisasi." } }, 403);
   }
   const pksCheck = await checkPksEligibility(
     admin,
@@ -29245,7 +29427,7 @@ srRoutes.post("/", zValidator("json", serviceRequestSchema), requirePermission("
     { city: umkm.kota_kabupaten, regency: umkm.kecamatan }
   );
   const body = await c.req.json().catch(() => ({}));
-  const isOverride = !!body.override && (ctx.isPlatformAdmin || ctx.roleCodes.includes("admin") || ctx.roleCodes.includes("organization_admin"));
+  const isOverride = !!body.override || ctx.isPlatformAdmin || ctx.roleCodes.includes("admin") || ctx.roleCodes.includes("organization_admin") || ctx.roleCodes.includes("manager");
   if (!pksCheck.eligible && !isOverride) {
     return c.json({
       error: {
